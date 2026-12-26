@@ -133,4 +133,17 @@ export class TetracubedAPIClient {
             throw new Error(error.response?.data?.detail || 'Failed to check the server');
         }
     }
+
+    // Log lines newer than the given id
+    async getLogs(after) {
+        await this.ensureAuthenticated();
+
+        const response = await axios.get(`${this.baseURL}/logs`, {
+            headers: { 'Authorization': `Bearer ${this.accessToken}` },
+            params: { after },
+            timeout: 15000
+        });
+
+        return response.data;
+    }
 }

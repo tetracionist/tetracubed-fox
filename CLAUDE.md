@@ -31,6 +31,8 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **`/friend-status`** shows a server hosted elsewhere. Its address may be a home IP, so it's set in the API, which never shares it.
 
+**The API's log** is copied to `LOG_CHANNEL_ID`, a private channel, every 15 seconds (`copyLogs`), including servers coming online. It holds internal details, so never post it anywhere public.
+
 **Start/stop are long.** `apiClient.startServer()` / `stopServer()` set `timeout: 1800000` (30 min — real provisioning runs have exceeded 15 min) because AWS provisioning runs synchronously inside the API call. Discord interactions are `deferReply()`'d for the same reason, but the interaction token itself dies 15 minutes after invocation, so completion/error messages must go through `safeReply()` (editReply with a channel-message fallback), and a timed-out start falls back to `waitForServerUp()` polling. Don't shorten these timeouts or bypass `safeReply` for anything that runs long.
 
 **Token caching.** `TetracubedAPIClient` refreshes its OAuth token at 25 minutes (API tokens expire at 30). Every method calls `ensureAuthenticated()` first — don't bypass it.

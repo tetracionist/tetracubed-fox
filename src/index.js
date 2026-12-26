@@ -612,6 +612,45 @@ async function updateBotStatus() {
     }
 }
 
+// Copy the API's log to a private channel. Ids are microseconds since 1970, so
+// this starts from now. Without LOG_CHANNEL_ID it does nothing.
+let lastLogId = Date.now() * 1000;
+let copyingLogs = false;
+
+async function copyLogs() {
+    if (!process.env.LOG_CHANNEL_ID || copyingLogs) return;
+    copyingLogs = true;
+
+    try {
+        const lines = await apiClient.getLogs(lastLogId);
+        if (!lines.length) return;
+
+        const channel = await client.channels.fetch(process.env.LOG_CHANNEL_ID);
+        const icons = { WARNING: '⚠️ ', ERROR: '❌ ', CRITICAL: '❌ ' };
+
+        // As few messages as possible: Discord allows 2000 characters in each
+        let message = '';
+        let newest = lastLogId;
+        const send = async () => {
+            if (message) await channel.send({ content: message, allowedMentions: { parse: [] } });
+            lastLogId = newest;
+            message = '';
+        };
+        for (const { id, level, text } of lines) {
+            const line = `<t:${Math.floor(id / 1e6)}:T> ${icons[level] || ''}${escapeMarkdown(text).slice(0, 1800)}\n`;
+            if (message.length + line.length > 2000) await send();
+            message += line;
+            newest = id;
+        }
+        await send();
+    } catch (error) {
+        // Tried again next time, from the last line that was sent
+        console.error('Could not copy the API logs:', error.message);
+    } finally {
+        copyingLogs = false;
+    }
+}
+
 // Bot ready event
 client.once('ready', async () => {
     console.log(`Logged in as ${client.user.tag}`);
@@ -625,6 +664,8 @@ client.once('ready', async () => {
 
     // Update status every 2 minutes
     setInterval(updateBotStatus, 120000); // 2 minutes in milliseconds
+
+    setInterval(copyLogs, 15000);
 });
 
 // Error handling
