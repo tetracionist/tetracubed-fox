@@ -4,11 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Discord bot (Node.js, ESM) that fronts the **Tetracubed API** to start/stop a Minecraft server running on AWS (ECS + EC2-style infra; the bot doesn't know about AWS itself, only the API). Players use Discord slash commands; the bot calls the API, then pings the resulting server with the Minecraft protocol to report status.
+Discord bot (Node.js, ESM) that fronts the **Tetracubed API** to start/stop a Minecraft server running on AWS (ECS + EC2-style infra; the bot doesn't know about AWS itself, only the API). Players use Discord slash commands; the bot calls the API, which also reports who's playing. The bot never contacts a game server itself.
 
 Two source files do everything:
 - `src/index.js` — Discord client, slash command definitions, handlers, presence updater.
-- `src/api-client.js` — `TetracubedAPIClient`: OAuth2 password-grant auth + `startServer` / `pauseServer` / `stopServer` / `getResources`.
+- `src/api-client.js` — `TetracubedAPIClient`: OAuth2 password-grant auth + `startServer` / `pauseServer` / `stopServer` / `getWorld`.
 
 There is no build step, no test suite, and no linter configured.
 
@@ -23,13 +23,13 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 ## Architecture notes that aren't obvious from one file
 
-**Two layers of "is the server up?"** `/status` only asks the API whether infrastructure is provisioned (`outputs.public_ip` present). `/ping-server` goes further: it gets the IP from the API, then opens a Minecraft protocol connection via `minecraft-server-util` to see if the game server itself is responding. Infra-up-but-MC-not-ready is a real state and is reported as "starting up." The presence updater (`updateBotStatus`, every 2 min) uses the same two-step check to set Watching status to Offline / Starting / `N/M players`.
+**Status comes from `GET /worlds/<name>`** (`getWorld`). `state` is what AWS is doing and `players` is null until Minecraft answers, so `running` without `players` is shown as "starting". `/status`, `/ping-server` (the same command), `/friend-status` and the presence updater (`updateBotStatus`, every 2 min) all use it. The wording for each state is in `STATES`.
 
-**Server address resolution.** `SERVER_HOSTNAME` (a DDNS name) wins over `result.outputs.public_ip` everywhere the address is shown or pinged. The IP is the fallback when DDNS isn't configured. Keep this precedence consistent if adding new commands.
+**Server address resolution.** `SERVER_HOSTNAME` (a DDNS name) wins over the API's `address` everywhere the address is shown. The IP is the fallback when DDNS isn't configured. Keep this precedence consistent if adding new commands.
 
-**Paused** means the server is off but its storage is kept: the API returns `outputs.paused` and no `public_ip`. The API also pauses empty servers by itself.
+**Paused** means the server is off but its storage is kept, so the next start is quicker. The API also pauses empty servers by itself.
 
-**`/friend-status`** pings `FRIEND_SERVER`, a server hosted elsewhere, without using the API. The address may be a home IP and the deploy logs are public, so never show or log it, including through raw connection errors.
+**`/friend-status`** shows a server hosted elsewhere. Its address may be a home IP, so it's set in the API, which never shares it.
 
 **Start/stop are long.** `apiClient.startServer()` / `stopServer()` set `timeout: 1800000` (30 min — real provisioning runs have exceeded 15 min) because AWS provisioning runs synchronously inside the API call. Discord interactions are `deferReply()`'d for the same reason, but the interaction token itself dies 15 minutes after invocation, so completion/error messages must go through `safeReply()` (editReply with a channel-message fallback), and a timed-out start falls back to `waitForServerUp()` polling. Don't shorten these timeouts or bypass `safeReply` for anything that runs long.
 

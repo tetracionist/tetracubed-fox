@@ -27,7 +27,6 @@ jobs:
           ADMIN_USER_IDS: ${{ secrets.ADMIN_USER_IDS }}
           NOTIFICATION_CHANNEL_ID: ${{ secrets.NOTIFICATION_CHANNEL_ID }}
           SERVER_HOSTNAME: ${{ secrets.SERVER_HOSTNAME }}
-          FRIEND_SERVER: ${{ secrets.FRIEND_SERVER }}
         run: |
           # Set up SSH key
           mkdir -p ~/.ssh
@@ -54,8 +53,7 @@ jobs:
             "ALLOWED_ROLE_ID=$ALLOWED_ROLE_ID" \
             "ADMIN_USER_IDS=$ADMIN_USER_IDS" \
             "NOTIFICATION_CHANNEL_ID=$NOTIFICATION_CHANNEL_ID" \
-            "SERVER_HOSTNAME=$SERVER_HOSTNAME" \
-            "FRIEND_SERVER=$FRIEND_SERVER" | \
+            "SERVER_HOSTNAME=$SERVER_HOSTNAME" | \
             ssh -i ~/.ssh/deploy_key "$SSH_USER@$SSH_HOST" "cat > $REMOTE_DIR/.env"
 
           # Install deps, refresh the --user unit if it changed, and restart.
