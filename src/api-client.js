@@ -68,6 +68,28 @@ export class TetracubedAPIClient {
         }
     }
 
+    async pauseServer() {
+        await this.ensureAuthenticated();
+
+        try {
+            const response = await axios.post(
+                `${this.baseURL}/tetracubed/pause`,
+                {},
+                {
+                    headers: {
+                        'Authorization': `Bearer ${this.accessToken}`
+                    },
+                    timeout: 1800000 // 30 minutes — saving the world can run long
+                }
+            );
+
+            return response.data;
+        } catch (error) {
+            console.error('Pause server failed:', error.response?.data || error.message);
+            throw new Error(error.response?.data?.detail || 'Failed to pause server');
+        }
+    }
+
     async stopServer() {
         await this.ensureAuthenticated();
 
@@ -90,23 +112,38 @@ export class TetracubedAPIClient {
         }
     }
 
-    async getResources() {
+    // A world's state, address and who's playing
+    async getWorld(name) {
         await this.ensureAuthenticated();
 
         try {
             const response = await axios.get(
-                `${this.baseURL}/tetracubed/resources`,
+                `${this.baseURL}/worlds/${name}`,
                 {
                     headers: {
                         'Authorization': `Bearer ${this.accessToken}`
-                    }
+                    },
+                    timeout: 120000 // the first answer after a restart waits for Pulumi
                 }
             );
 
             return response.data;
         } catch (error) {
-            console.error('Get resources failed:', error.response?.data || error.message);
-            throw new Error(error.response?.data?.detail || 'Failed to get resources');
+            console.error('Get world failed:', error.response?.data || error.message);
+            throw new Error(error.response?.data?.detail || 'Failed to check the server');
         }
+    }
+
+    // Log lines newer than the given id
+    async getLogs(after) {
+        await this.ensureAuthenticated();
+
+        const response = await axios.get(`${this.baseURL}/logs`, {
+            headers: { 'Authorization': `Bearer ${this.accessToken}` },
+            params: { after },
+            timeout: 15000
+        });
+
+        return response.data;
     }
 }

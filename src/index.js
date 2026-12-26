@@ -4,7 +4,6 @@ import { TetracubedAPIClient } from './api-client.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { status } from 'minecraft-server-util';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -95,6 +94,10 @@ async function safeReply(interaction, payload) {
     }
 }
 
+// World names in the API's worlds.json
+const MAIN_WORLD = 'tetracubed';
+const FRIEND_WORLD = 'friends-world';
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Wait for the Minecraft server to come online, for when the start API call
@@ -104,14 +107,8 @@ async function waitForServerUp(maxWaitMs, intervalMs = 30000) {
 
     while (Date.now() < deadline) {
         try {
-            const result = await apiClient.getResources();
-            const publicIp = result.outputs?.public_ip;
-
-            if (publicIp) {
-                const serverAddress = process.env.SERVER_HOSTNAME || publicIp;
-                await status(serverAddress, 25565, { timeout: 5000 });
-                return { public_ip: publicIp };
-            }
+            const world = await apiClient.getWorld(MAIN_WORLD);
+            if (world.players) return { public_ip: world.address };
         } catch (error) {
             // Not up yet — keep polling
         }
@@ -129,12 +126,16 @@ const commands = [
         description: 'Start the Tetracubed Minecraft server'
     },
     {
+        name: 'pause',
+        description: 'Save and switch off the server, ready for a quick start next time'
+    },
+    {
         name: 'stop',
         description: 'Stop the Tetracubed Minecraft server'
     },
     {
         name: 'status',
-        description: 'Get the current status of the Tetracubed server'
+        description: "See if the server is on, its address and who's playing"
     },
     {
         name: 'info',
@@ -164,7 +165,7 @@ const commands = [
     },
     {
         name: 'ping-server',
-        description: 'Check if the Minecraft server is online and get server info'
+        description: 'Same as /status'
     },
     {
         name: 'friend-status',
@@ -217,6 +218,9 @@ client.on('interactionCreate', async (interaction) => {
             case 'start':
                 await handleStart(interaction);
                 break;
+            case 'pause':
+                await handlePause(interaction);
+                break;
             case 'stop':
                 await handleStop(interaction);
                 break;
@@ -236,7 +240,7 @@ client.on('interactionCreate', async (interaction) => {
                 await handlePing(interaction);
                 break;
             case 'ping-server':
-                await handlePingServer(interaction);
+                await handleStatus(interaction);
                 break;
             case 'friend-status':
                 await handleFriendStatus(interaction);
@@ -276,7 +280,7 @@ async function handleStart(interaction) {
         .setDescription('Please wait while the server provisions...')
         .addFields(
             { name: 'Status', value: '🔄 Provisioning AWS infrastructure', inline: false },
-            { name: 'Estimated Time', value: '10-15 minutes', inline: true },
+            { name: 'Estimated Time', value: '10-15 minutes, or less if it was paused', inline: true },
             { name: 'Started By', value: `<@${interaction.user.id}>`, inline: true }
         )
         .setFooter({ text: 'This message will update when complete' })
@@ -310,7 +314,6 @@ async function handleStart(interaction) {
         .addFields(
             { name: '🌐 Server Address', value: `\`${serverAddress || 'N/A'}\``, inline: true },
             { name: '👤 Started By', value: `<@${interaction.user.id}>`, inline: true },
-            { name: '⏱️ Time Taken', value: '~10-15 min', inline: true },
             { name: '📋 Next Steps', value: '• Open Minecraft\n• Go to Multiplayer\n• Add Server with the address above\n• Join and play!', inline: false }
         )
         .setTimestamp();
@@ -319,6 +322,49 @@ async function handleStart(interaction) {
 
     // Send notification to channel
     await sendNotification(successEmbed);
+}
+
+async function handlePause(interaction) {
+    if (!hasPermission(interaction)) {
+        await interaction.reply({
+            content: 'You do not have permission to use this command.',
+            ephemeral: true
+        });
+        return;
+    }
+
+    await interaction.deferReply();
+
+    await interaction.editReply({
+        embeds: [
+            new EmbedBuilder()
+                .setColor('#ffaa00')
+                .setTitle('⏳ Pausing Tetracubed Server')
+                .setDescription('Saving the world and switching the server off...')
+                .setFooter({ text: 'This message will update when complete' })
+                .setTimestamp()
+        ]
+    });
+
+    const result = await apiClient.pauseServer();
+
+    // It may already have been off
+    if (!result.message?.includes('paused successfully')) {
+        await safeReply(interaction, { content: result.message, embeds: [] });
+        return;
+    }
+
+    const pausedEmbed = new EmbedBuilder()
+        .setColor('#ff6600')
+        .setTitle('⏸️ Server Paused')
+        .setDescription('**The Minecraft server is off and the world is saved.**\n\nUse `/start` to pick up where you left off.')
+        .addFields({ name: '👤 Paused By', value: `<@${interaction.user.id}>`, inline: true })
+        .setTimestamp();
+
+    await safeReply(interaction, { embeds: [pausedEmbed] });
+
+    // Send notification to channel
+    await sendNotification(pausedEmbed);
 }
 
 async function handleStop(interaction) {
@@ -366,70 +412,51 @@ async function handleStop(interaction) {
     await sendNotification(successEmbed);
 }
 
+// What each state the API reports looks like. "running" with nobody answering
+// means AWS is up but Minecraft is still loading.
+const STATES = {
+    online: { color: '#00ff00', title: '🟢 Server Online', text: 'Minecraft Server' },
+    running: { color: '#ffaa00', title: '🟡 Server Starting...', text: "The server is on, but Minecraft isn't answering yet. Try again in a minute or two." },
+    starting: { color: '#ffaa00', title: '🟡 Server Starting...', text: 'This can take 10-15 minutes, or less if it was paused.' },
+    pausing: { color: '#ffaa00', title: '⏳ Server Pausing...', text: 'The world is being saved.' },
+    stopping: { color: '#ffaa00', title: '⏳ Server Stopping...', text: 'The world is being saved.' },
+    paused: { color: '#0099ff', title: '⏸️ Server Paused', text: 'The world is saved. Use `/start` to pick up where you left off.' },
+    stopped: { color: '#ff0000', title: '🔴 Server Offline', text: 'Use `/start` to launch the server.' },
+    failed: { color: '#ff0000', title: '⚠️ Something Went Wrong', text: 'The last start, pause or stop failed. An admin can check the API logs.' },
+    unknown: { color: '#808080', title: '❔ Status Unknown', text: "The API couldn't check the server. An admin can check the API logs." }
+};
+
+const stateOf = (world) => STATES[world.players ? 'online' : world.state] || STATES.unknown;
+
+function playerFields(players) {
+    const fields = [{ name: 'Players', value: `${players.online}/${players.max}`, inline: true }];
+    if (players.version) fields.push({ name: 'Version', value: players.version, inline: true });
+
+    // Without the mod, servers only share some of the names, and may share none
+    const names = players.names.map((name) => escapeMarkdown(name)).join(', ');
+    if (names) fields.push({ name: 'Online Players', value: names.slice(0, 1024) });
+    return fields;
+}
+
+// Used by both /status and /ping-server
 async function handleStatus(interaction) {
     await interaction.deferReply();
 
-    const result = await apiClient.getResources();
-
-    const statusEmbed = new EmbedBuilder()
-        .setColor('#0099ff')
-        .setTitle('Tetracubed Server Status')
+    const world = await apiClient.getWorld(MAIN_WORLD);
+    const { color, title, text } = stateOf(world);
+    const embed = new EmbedBuilder()
+        .setColor(color)
+        .setTitle(title)
+        .setDescription(world.players?.motd || text)
         .setTimestamp();
 
-    if (result.message) {
-        statusEmbed.setDescription(result.message);
-    } else if (result.outputs) {
-        // Show server public IP prominently if available
-        const serverAddress = process.env.SERVER_HOSTNAME || result.outputs.public_ip;
-        if (serverAddress) {
-            statusEmbed.setDescription(`**Server Address:** \`${serverAddress}\``);
-        }
-
-        statusEmbed.addFields(
-            { name: 'Stack Name', value: result.stack_name || 'N/A' }
-        );
-
-        // Show important fields
-        if (result.outputs.public_ip) {
-            statusEmbed.addFields({
-                name: 'PUBLIC IP',
-                value: String(result.outputs.public_ip),
-                inline: true
-            });
-        }
-
-        if (result.outputs.ecs_cluster_name) {
-            statusEmbed.addFields({
-                name: 'ECS CLUSTER NAME',
-                value: String(result.outputs.ecs_cluster_name),
-                inline: true
-            });
-        }
-
-        if (result.outputs.ecs_service_name) {
-            statusEmbed.addFields({
-                name: 'ECS SERVICE NAME',
-                value: String(result.outputs.ecs_service_name),
-                inline: true
-            });
-        }
-
-        // Add any remaining fields
-        const shownFields = ['public_ip', 'ecs_cluster_name', 'ecs_service_name'];
-        for (const [key, value] of Object.entries(result.outputs)) {
-            if (!shownFields.includes(key)) {
-                statusEmbed.addFields({
-                    name: key.replace(/_/g, ' ').toUpperCase(),
-                    value: String(value),
-                    inline: true
-                });
-            }
-        }
-    } else {
-        statusEmbed.setDescription('No resources found');
+    const address = process.env.SERVER_HOSTNAME || world.address;
+    if (address && (world.players || world.state === 'running')) {
+        embed.addFields({ name: 'Address', value: `\`${address}\``, inline: true });
     }
+    if (world.players) embed.addFields(playerFields(world.players));
 
-    await interaction.editReply({ embeds: [statusEmbed] });
+    await interaction.editReply({ embeds: [embed] });
 }
 
 async function handleInfo(interaction) {
@@ -440,7 +467,7 @@ async function handleInfo(interaction) {
         .addFields(
             {
                 name: '🎮 Server Management',
-                value: '`/start` - Start the server\n`/stop` - Stop the server\n`/set-notification-channel` - Configure notifications',
+                value: '`/start` - Start the server\n`/pause` - Save and switch off, for a quick start next time\n`/stop` - Shut down fully\n`/set-notification-channel` - Configure notifications',
                 inline: false
             },
             {
@@ -540,131 +567,25 @@ async function handleSetNotificationChannel(interaction) {
     await sendNotification(testEmbed);
 }
 
-async function handlePingServer(interaction) {
-    await interaction.deferReply();
-
-    try {
-        // First, get the server IP from the API
-        const result = await apiClient.getResources();
-
-        // Check if public_ip exists - this indicates if infrastructure is provisioned
-        if (!result.outputs?.public_ip) {
-            const offlineEmbed = new EmbedBuilder()
-                .setColor('#ff0000')
-                .setTitle('🔴 Server Offline')
-                .setDescription('The Tetracubed server is not currently running.')
-                .addFields(
-                    { name: 'Status', value: 'Infrastructure not provisioned' },
-                    { name: 'Tip', value: 'Use `/start` to launch the server' }
-                )
-                .setTimestamp();
-
-            await interaction.editReply({ embeds: [offlineEmbed] });
-            return;
-        }
-
-        // Infrastructure is up - determine address to ping
-        // Use configured hostname (DDNS), or fall back to public IP
-        const serverAddress = process.env.SERVER_HOSTNAME || result.outputs.public_ip;
-
-        const serverPort = 25565; // Default Minecraft port
-
-        // Query the Minecraft server
-        const startTime = Date.now();
-        const serverStatus = await status(serverAddress, serverPort, { timeout: 5000 });
-        const responseTime = Date.now() - startTime;
-
-        // Server is online
-        const onlineEmbed = new EmbedBuilder()
-            .setColor('#00ff00')
-            .setTitle('🟢 Server Online')
-            .setDescription(serverStatus.motd?.clean || 'Minecraft Server')
-            .addFields(
-                { name: 'Address', value: `\`${serverAddress}\``, inline: true },
-                { name: 'Players', value: `${serverStatus.players.online}/${serverStatus.players.max}`, inline: true },
-                { name: 'Response Time', value: `${responseTime}ms`, inline: true },
-                { name: 'Version', value: serverStatus.version.name || 'Unknown', inline: true },
-                { name: 'Protocol', value: `${serverStatus.version.protocol}`, inline: true }
-            )
-            .setTimestamp();
-
-        // Add player list if available and server has players
-        if (serverStatus.players.online > 0 && serverStatus.players.sample) {
-            const playerNames = serverStatus.players.sample.map(p => p.name).join(', ');
-            onlineEmbed.addFields({ name: 'Online Players', value: playerNames });
-        }
-
-        await interaction.editReply({ embeds: [onlineEmbed] });
-
-    } catch (error) {
-        console.error('Error pinging Minecraft server:', error);
-
-        // Check if it's a timeout or connection error
-        const isTimeout = error.message?.includes('timeout') || error.code === 'ETIMEDOUT';
-        const isRefused = error.code === 'ECONNREFUSED';
-
-        let errorMessage = 'Unable to connect to the Minecraft server.';
-        let statusText = 'Server may be starting up or offline';
-
-        if (isTimeout) {
-            errorMessage = 'Connection timed out. The server may be starting up or experiencing issues.';
-            statusText = 'Starting up or not responding';
-        } else if (isRefused) {
-            errorMessage = 'Connection refused. The Minecraft server process may not be running yet.';
-            statusText = 'Server process not started';
-        }
-
-        const errorEmbed = new EmbedBuilder()
-            .setColor('#ffaa00')
-            .setTitle('⚠️ Cannot Reach Server')
-            .setDescription(errorMessage)
-            .addFields(
-                { name: 'Status', value: statusText },
-                { name: 'Tip', value: 'Infrastructure may be up but Minecraft server is still loading. Try again in 1-2 minutes.' }
-            )
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [errorEmbed] });
-    }
-}
-
-// A server hosted elsewhere, so this doesn't involve the API. The address may be
-// someone's home IP: never show or log it (connection errors contain it too).
+// A server hosted elsewhere. The API knows its address and never shares it.
 async function handleFriendStatus(interaction) {
-    const [host, port] = (process.env.FRIEND_SERVER || '').trim().split(':');
-
-    if (!host) {
-        await interaction.reply({
-            content: "Our friend's server hasn't been set up yet. Set `FRIEND_SERVER` to its address.",
-            ephemeral: true
-        });
-        return;
-    }
-
     await interaction.deferReply();
 
+    const world = await apiClient.getWorld(FRIEND_WORLD);
     const embed = new EmbedBuilder().setTimestamp();
 
-    try {
-        const { motd, players, version } = await status(host, Number(port) || 25565, { timeout: 5000 });
-
+    if (world.players) {
         embed
             .setColor('#00ff00')
             .setTitle("🟢 Friend's Server Online")
-            .setDescription(motd.clean || 'Minecraft Server')
-            .addFields(
-                { name: 'Players', value: `${players.online}/${players.max}`, inline: true },
-                { name: 'Version', value: version.name || 'Unknown', inline: true }
-            );
-
-        // Servers only share some of the names, and can choose to share none
-        const names = (players.sample || []).map((p) => escapeMarkdown(p.name)).join(', ');
-        if (names) {
-            embed.addFields({ name: 'Online Players', value: names.slice(0, 1024) });
-        }
-    } catch (error) {
-        console.error("Couldn't reach the friend's server:", error.code || error.name);
-
+            .setDescription(world.players.motd || 'Minecraft Server')
+            .addFields(playerFields(world.players));
+    } else if (world.state === 'unknown') {
+        embed
+            .setColor('#808080')
+            .setTitle("❔ Friend's Server Not Set Up")
+            .setDescription('Set `FRIEND_SERVER` to its address in the API.');
+    } else {
         embed
             .setColor('#ff0000')
             .setTitle("🔴 Friend's Server Offline")
@@ -674,46 +595,59 @@ async function handleFriendStatus(interaction) {
     await interaction.editReply({ embeds: [embed] });
 }
 
-// Update bot status based on server state
+// Show the server's state as the bot's own status
 async function updateBotStatus() {
     try {
-        // Get server info from API
-        const result = await apiClient.getResources();
+        const world = await apiClient.getWorld(MAIN_WORLD);
+        const { players } = world;
+        const state = stateOf(world);
 
-        // Check if public_ip exists - this indicates if infrastructure is provisioned
-        if (!result.outputs?.public_ip) {
-            // Server is offline
-            client.user.setPresence({
-                activities: [{ name: '🔴 Server Offline', type: 3 }], // Type 3 = Watching
-                status: 'idle'
-            });
-            return;
-        }
-
-        // Infrastructure is up - determine address to ping
-        // Use configured hostname (DDNS), or fall back to public IP
-        const serverAddress = process.env.SERVER_HOSTNAME || result.outputs.public_ip;
-
-        try {
-            // Ping the Minecraft server to get player count
-            const serverStatus = await status(serverAddress, 25565, { timeout: 3000 });
-
-            // Server is online
-            const playerCount = `${serverStatus.players.online}/${serverStatus.players.max}`;
-            client.user.setPresence({
-                activities: [{ name: `🟢 ${playerCount} players`, type: 3 }], // Type 3 = Watching
-                status: 'online'
-            });
-        } catch (error) {
-            // Infrastructure is up but Minecraft server not responding
-            client.user.setPresence({
-                activities: [{ name: '🟡 Server Starting...', type: 3 }],
-                status: 'dnd'
-            });
-        }
+        client.user.setPresence({
+            activities: [{ name: players ? `🟢 ${players.online}/${players.max} players` : state.title, type: 3 }], // Type 3 = Watching
+            status: players ? 'online' : state.color === '#ffaa00' ? 'dnd' : 'idle'
+        });
     } catch (error) {
-        // API error - keep default status
+        // API error - keep the last status
         console.error('Error updating bot status:', error.message);
+    }
+}
+
+// Copy the API's log to a private channel. Ids are microseconds since 1970, so
+// this starts from now. Without LOG_CHANNEL_ID it does nothing.
+let lastLogId = Date.now() * 1000;
+let copyingLogs = false;
+
+async function copyLogs() {
+    if (!process.env.LOG_CHANNEL_ID || copyingLogs) return;
+    copyingLogs = true;
+
+    try {
+        const lines = await apiClient.getLogs(lastLogId);
+        if (!lines.length) return;
+
+        const channel = await client.channels.fetch(process.env.LOG_CHANNEL_ID);
+        const icons = { WARNING: '⚠️ ', ERROR: '❌ ', CRITICAL: '❌ ' };
+
+        // As few messages as possible: Discord allows 2000 characters in each
+        let message = '';
+        let newest = lastLogId;
+        const send = async () => {
+            if (message) await channel.send({ content: message, allowedMentions: { parse: [] } });
+            lastLogId = newest;
+            message = '';
+        };
+        for (const { id, level, text } of lines) {
+            const line = `<t:${Math.floor(id / 1e6)}:T> ${icons[level] || ''}${escapeMarkdown(text).slice(0, 1800)}\n`;
+            if (message.length + line.length > 2000) await send();
+            message += line;
+            newest = id;
+        }
+        await send();
+    } catch (error) {
+        // Tried again next time, from the last line that was sent
+        console.error('Could not copy the API logs:', error.message);
+    } finally {
+        copyingLogs = false;
     }
 }
 
@@ -730,6 +664,8 @@ client.once('ready', async () => {
 
     // Update status every 2 minutes
     setInterval(updateBotStatus, 120000); // 2 minutes in milliseconds
+
+    setInterval(copyLogs, 15000);
 });
 
 // Error handling
