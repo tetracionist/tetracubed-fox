@@ -1,4 +1,4 @@
-import { Client, GatewayIntentBits, REST, Routes, EmbedBuilder, PermissionFlagsBits, ChannelType } from 'discord.js';
+import { Client, GatewayIntentBits, REST, Routes, EmbedBuilder, PermissionFlagsBits, ChannelType, escapeMarkdown } from 'discord.js';
 import dotenv from 'dotenv';
 import { TetracubedAPIClient } from './api-client.js';
 import fs from 'fs';
@@ -165,6 +165,10 @@ const commands = [
     {
         name: 'ping-server',
         description: 'Check if the Minecraft server is online and get server info'
+    },
+    {
+        name: 'friend-status',
+        description: "Check if our friend's Minecraft server is online"
     }
 ];
 
@@ -233,6 +237,9 @@ client.on('interactionCreate', async (interaction) => {
                 break;
             case 'ping-server':
                 await handlePingServer(interaction);
+                break;
+            case 'friend-status':
+                await handleFriendStatus(interaction);
                 break;
         }
     } catch (error) {
@@ -438,7 +445,7 @@ async function handleInfo(interaction) {
             },
             {
                 name: '📊 Information',
-                value: '`/status` - Infrastructure status\n`/ping-server` - Minecraft server status\n`/ping` - Bot latency',
+                value: '`/status` - Infrastructure status\n`/ping-server` - Minecraft server status\n`/friend-status` - Our friend\'s server\n`/ping` - Bot latency',
                 inline: false
             },
             {
@@ -619,6 +626,52 @@ async function handlePingServer(interaction) {
 
         await interaction.editReply({ embeds: [errorEmbed] });
     }
+}
+
+// A server hosted elsewhere, so this doesn't involve the API. The address may be
+// someone's home IP: never show or log it (connection errors contain it too).
+async function handleFriendStatus(interaction) {
+    const [host, port] = (process.env.FRIEND_SERVER || '').trim().split(':');
+
+    if (!host) {
+        await interaction.reply({
+            content: "Our friend's server hasn't been set up yet. Set `FRIEND_SERVER` to its address.",
+            ephemeral: true
+        });
+        return;
+    }
+
+    await interaction.deferReply();
+
+    const embed = new EmbedBuilder().setTimestamp();
+
+    try {
+        const { motd, players, version } = await status(host, Number(port) || 25565, { timeout: 5000 });
+
+        embed
+            .setColor('#00ff00')
+            .setTitle("🟢 Friend's Server Online")
+            .setDescription(motd.clean || 'Minecraft Server')
+            .addFields(
+                { name: 'Players', value: `${players.online}/${players.max}`, inline: true },
+                { name: 'Version', value: version.name || 'Unknown', inline: true }
+            );
+
+        // Servers only share some of the names, and can choose to share none
+        const names = (players.sample || []).map((p) => escapeMarkdown(p.name)).join(', ');
+        if (names) {
+            embed.addFields({ name: 'Online Players', value: names.slice(0, 1024) });
+        }
+    } catch (error) {
+        console.error("Couldn't reach the friend's server:", error.code || error.name);
+
+        embed
+            .setColor('#ff0000')
+            .setTitle("🔴 Friend's Server Offline")
+            .setDescription("The server isn't responding. It may be switched off or still starting up.");
+    }
+
+    await interaction.editReply({ embeds: [embed] });
 }
 
 // Update bot status based on server state
