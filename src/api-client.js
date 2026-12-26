@@ -68,6 +68,28 @@ export class TetracubedAPIClient {
         }
     }
 
+    async pauseServer() {
+        await this.ensureAuthenticated();
+
+        try {
+            const response = await axios.post(
+                `${this.baseURL}/tetracubed/pause`,
+                {},
+                {
+                    headers: {
+                        'Authorization': `Bearer ${this.accessToken}`
+                    },
+                    timeout: 1800000 // 30 minutes — saving the world can run long
+                }
+            );
+
+            return response.data;
+        } catch (error) {
+            console.error('Pause server failed:', error.response?.data || error.message);
+            throw new Error(error.response?.data?.detail || 'Failed to pause server');
+        }
+    }
+
     async stopServer() {
         await this.ensureAuthenticated();
 

@@ -129,6 +129,10 @@ const commands = [
         description: 'Start the Tetracubed Minecraft server'
     },
     {
+        name: 'pause',
+        description: 'Save and switch off the server, ready for a quick start next time'
+    },
+    {
         name: 'stop',
         description: 'Stop the Tetracubed Minecraft server'
     },
@@ -217,6 +221,9 @@ client.on('interactionCreate', async (interaction) => {
             case 'start':
                 await handleStart(interaction);
                 break;
+            case 'pause':
+                await handlePause(interaction);
+                break;
             case 'stop':
                 await handleStop(interaction);
                 break;
@@ -276,7 +283,7 @@ async function handleStart(interaction) {
         .setDescription('Please wait while the server provisions...')
         .addFields(
             { name: 'Status', value: '🔄 Provisioning AWS infrastructure', inline: false },
-            { name: 'Estimated Time', value: '10-15 minutes', inline: true },
+            { name: 'Estimated Time', value: '10-15 minutes, or less if it was paused', inline: true },
             { name: 'Started By', value: `<@${interaction.user.id}>`, inline: true }
         )
         .setFooter({ text: 'This message will update when complete' })
@@ -310,7 +317,6 @@ async function handleStart(interaction) {
         .addFields(
             { name: '🌐 Server Address', value: `\`${serverAddress || 'N/A'}\``, inline: true },
             { name: '👤 Started By', value: `<@${interaction.user.id}>`, inline: true },
-            { name: '⏱️ Time Taken', value: '~10-15 min', inline: true },
             { name: '📋 Next Steps', value: '• Open Minecraft\n• Go to Multiplayer\n• Add Server with the address above\n• Join and play!', inline: false }
         )
         .setTimestamp();
@@ -319,6 +325,49 @@ async function handleStart(interaction) {
 
     // Send notification to channel
     await sendNotification(successEmbed);
+}
+
+async function handlePause(interaction) {
+    if (!hasPermission(interaction)) {
+        await interaction.reply({
+            content: 'You do not have permission to use this command.',
+            ephemeral: true
+        });
+        return;
+    }
+
+    await interaction.deferReply();
+
+    await interaction.editReply({
+        embeds: [
+            new EmbedBuilder()
+                .setColor('#ffaa00')
+                .setTitle('⏳ Pausing Tetracubed Server')
+                .setDescription('Saving the world and switching the server off...')
+                .setFooter({ text: 'This message will update when complete' })
+                .setTimestamp()
+        ]
+    });
+
+    const result = await apiClient.pauseServer();
+
+    // It may already have been off
+    if (!result.message?.includes('paused successfully')) {
+        await safeReply(interaction, { content: result.message, embeds: [] });
+        return;
+    }
+
+    const pausedEmbed = new EmbedBuilder()
+        .setColor('#ff6600')
+        .setTitle('⏸️ Server Paused')
+        .setDescription('**The Minecraft server is off and the world is saved.**\n\nUse `/start` to pick up where you left off.')
+        .addFields({ name: '👤 Paused By', value: `<@${interaction.user.id}>`, inline: true })
+        .setTimestamp();
+
+    await safeReply(interaction, { embeds: [pausedEmbed] });
+
+    // Send notification to channel
+    await sendNotification(pausedEmbed);
 }
 
 async function handleStop(interaction) {
@@ -378,6 +427,8 @@ async function handleStatus(interaction) {
 
     if (result.message) {
         statusEmbed.setDescription(result.message);
+    } else if (result.outputs?.paused) {
+        statusEmbed.setDescription('⏸️ **Paused.** The world is saved. Use `/start` to pick up where you left off.');
     } else if (result.outputs) {
         // Show server public IP prominently if available
         const serverAddress = process.env.SERVER_HOSTNAME || result.outputs.public_ip;
@@ -440,7 +491,7 @@ async function handleInfo(interaction) {
         .addFields(
             {
                 name: '🎮 Server Management',
-                value: '`/start` - Start the server\n`/stop` - Stop the server\n`/set-notification-channel` - Configure notifications',
+                value: '`/start` - Start the server\n`/pause` - Save and switch off, for a quick start next time\n`/stop` - Shut down fully\n`/set-notification-channel` - Configure notifications',
                 inline: false
             },
             {
@@ -551,10 +602,10 @@ async function handlePingServer(interaction) {
         if (!result.outputs?.public_ip) {
             const offlineEmbed = new EmbedBuilder()
                 .setColor('#ff0000')
-                .setTitle('🔴 Server Offline')
+                .setTitle(result.outputs?.paused ? '⏸️ Server Paused' : '🔴 Server Offline')
                 .setDescription('The Tetracubed server is not currently running.')
                 .addFields(
-                    { name: 'Status', value: 'Infrastructure not provisioned' },
+                    { name: 'Status', value: result.outputs?.paused ? 'Paused, with the world ready for a quick start' : 'Infrastructure not provisioned' },
                     { name: 'Tip', value: 'Use `/start` to launch the server' }
                 )
                 .setTimestamp();
@@ -684,7 +735,7 @@ async function updateBotStatus() {
         if (!result.outputs?.public_ip) {
             // Server is offline
             client.user.setPresence({
-                activities: [{ name: '🔴 Server Offline', type: 3 }], // Type 3 = Watching
+                activities: [{ name: result.outputs?.paused ? '⏸️ Server Paused' : '🔴 Server Offline', type: 3 }], // Type 3 = Watching
                 status: 'idle'
             });
             return;

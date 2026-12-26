@@ -8,7 +8,7 @@ Discord bot (Node.js, ESM) that fronts the **Tetracubed API** to start/stop a Mi
 
 Two source files do everything:
 - `src/index.js` — Discord client, slash command definitions, handlers, presence updater.
-- `src/api-client.js` — `TetracubedAPIClient`: OAuth2 password-grant auth + `startServer` / `stopServer` / `getResources`.
+- `src/api-client.js` — `TetracubedAPIClient`: OAuth2 password-grant auth + `startServer` / `pauseServer` / `stopServer` / `getResources`.
 
 There is no build step, no test suite, and no linter configured.
 
@@ -27,13 +27,15 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **Server address resolution.** `SERVER_HOSTNAME` (a DDNS name) wins over `result.outputs.public_ip` everywhere the address is shown or pinged. The IP is the fallback when DDNS isn't configured. Keep this precedence consistent if adding new commands.
 
+**Paused** means the server is off but its storage is kept: the API returns `outputs.paused` and no `public_ip`. The API also pauses empty servers by itself.
+
 **`/friend-status`** pings `FRIEND_SERVER`, a server hosted elsewhere, without using the API. The address may be a home IP and the deploy logs are public, so never show or log it, including through raw connection errors.
 
 **Start/stop are long.** `apiClient.startServer()` / `stopServer()` set `timeout: 1800000` (30 min — real provisioning runs have exceeded 15 min) because AWS provisioning runs synchronously inside the API call. Discord interactions are `deferReply()`'d for the same reason, but the interaction token itself dies 15 minutes after invocation, so completion/error messages must go through `safeReply()` (editReply with a channel-message fallback), and a timed-out start falls back to `waitForServerUp()` polling. Don't shorten these timeouts or bypass `safeReply` for anything that runs long.
 
 **Token caching.** `TetracubedAPIClient` refreshes its OAuth token at 25 minutes (API tokens expire at 30). Every method calls `ensureAuthenticated()` first — don't bypass it.
 
-**Permissions ladder** (`hasPermission` in `index.js`): if `ALLOWED_ROLE_ID` is set, only that role passes; else if `ADMIN_USER_IDS` (comma-separated) is set, only those user IDs pass; else falls back to Discord Administrator permission. Only `/start`, `/stop`, and `/set-notification-channel` gate on this — `/status`, `/ping-server`, etc. are open.
+**Permissions ladder** (`hasPermission` in `index.js`): if `ALLOWED_ROLE_ID` is set, only that role passes; else if `ADMIN_USER_IDS` (comma-separated) is set, only those user IDs pass; else falls back to Discord Administrator permission. Only `/start`, `/pause`, `/stop`, and `/set-notification-channel` gate on this — `/status`, `/ping-server`, etc. are open.
 
 **Runtime config persistence.** `/set-notification-channel` writes to `config.json` at the repo root (one level up from `src/`). This file is mutable state at runtime, not source — env `NOTIFICATION_CHANNEL_ID` is just the initial default. The deploy `rsync --delete` does not exclude `config.json`, so a `/set-notification-channel` setting will be wiped on the next deploy unless that's addressed.
 
