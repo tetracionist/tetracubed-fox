@@ -40,6 +40,7 @@ jobs:
             -e "ssh -i ~/.ssh/deploy_key" \
             --exclude 'node_modules' \
             --exclude '.env' \
+            --exclude 'config.json' \
             --exclude '.git' \
             --exclude '.claude' \
             --exclude '.github' \

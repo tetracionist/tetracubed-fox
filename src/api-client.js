@@ -209,6 +209,30 @@ export class TetracubedAPIClient {
         }
     }
 
+    // Change one of a world's settings. The API checks the value and keeps it across deploys.
+    async changeSetting(name, setting, value) {
+        await this.ensureAuthenticated();
+
+        try {
+            const response = await axios.put(
+                `${this.baseURL}/worlds/${encodeURIComponent(name)}/settings`,
+                { setting, value },
+                {
+                    headers: {
+                        'Authorization': `Bearer ${this.accessToken}`
+                    },
+                    timeout: 15000
+                }
+            );
+
+            return response.data;
+        } catch (error) {
+            console.error('Changing a setting failed:', error.response?.data || error.message);
+            const detail = error.response?.data?.detail;
+            throw new Error((Array.isArray(detail) ? detail[0]?.msg : detail) || 'Failed to change the setting');
+        }
+    }
+
     // A world's state, address and who's playing
     async getWorld(name) {
         await this.ensureAuthenticated();

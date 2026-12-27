@@ -1,4 +1,8 @@
-import { Client, GatewayIntentBits, REST, Routes, EmbedBuilder, PermissionFlagsBits, ChannelType, escapeMarkdown } from 'discord.js';
+import {
+    Client, GatewayIntentBits, REST, Routes, EmbedBuilder, PermissionFlagsBits, ChannelType, escapeMarkdown,
+    ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, ChannelSelectMenuBuilder,
+    ModalBuilder, TextInputBuilder, TextInputStyle
+} from 'discord.js';
 import dotenv from 'dotenv';
 import { TetracubedAPIClient } from './api-client.js';
 import fs from 'fs';
@@ -31,7 +35,8 @@ const configPath = path.join(__dirname, '..', 'config.json');
 
 // Load or create config
 let config = {
-    notificationChannelId: process.env.NOTIFICATION_CHANNEL_ID || null
+    notificationChannelId: process.env.NOTIFICATION_CHANNEL_ID || null,
+    logChannelId: process.env.LOG_CHANNEL_ID || null
 };
 
 try {
@@ -231,6 +236,10 @@ const commands = [
         options: [worldOption]
     },
     {
+        name: 'dashboard',
+        description: 'Manage every world, server and setting from one private menu'
+    },
+    {
         name: 'status',
         description: "See which worlds are on and who's playing",
         options: [{ ...worldOption, description: 'One world in detail. Leave empty for all of them' }]
@@ -324,11 +333,18 @@ client.on('interactionCreate', async (interaction) => {
         return;
     }
 
-    if (!interaction.isChatInputCommand()) return;
+    const isDashboard = (interaction.isMessageComponent() || interaction.isModalSubmit())
+        && interaction.customId.startsWith('dash:');
+    if (!interaction.isChatInputCommand() && !isDashboard) return;
 
-    const { commandName } = interaction;
+    const commandName = isDashboard ? interaction.customId : interaction.commandName;
 
     try {
+        if (isDashboard) {
+            await handleDashboardControl(interaction);
+            return;
+        }
+
         switch (commandName) {
             case 'start':
                 await handleChange(interaction, 'start');
@@ -353,6 +369,9 @@ client.on('interactionCreate', async (interaction) => {
                 break;
             case 'server-code':
                 await handleServerCode(interaction);
+                break;
+            case 'dashboard':
+                await handleDashboard(interaction);
                 break;
             case 'status':
                 await handleStatus(interaction);
@@ -412,7 +431,7 @@ const CHANGES = {
 };
 
 // /start, /pause and /stop
-async function handleChange(interaction, action) {
+async function handleChange(interaction, action, chosen) {
     if (!hasPermission(interaction)) {
         await interaction.reply({
             content: 'You do not have permission to use this command.',
@@ -421,7 +440,7 @@ async function handleChange(interaction, action) {
         return;
     }
 
-    const name = interaction.options.getString('world') || MAIN_WORLD;
+    const name = chosen || interaction.options.getString('world') || MAIN_WORLD;
     const change = CHANGES[action];
     const user = { name: `👤 ${change.by}`, value: `<@${interaction.user.id}>`, inline: true };
 
@@ -464,7 +483,7 @@ async function handleChange(interaction, action) {
 }
 
 // Only servers hosted elsewhere have backups. Ours are saved to S3 by /pause and /stop.
-async function handleBackup(interaction) {
+async function handleBackup(interaction, chosen) {
     if (!hasPermission(interaction)) {
         await interaction.reply({
             content: 'You do not have permission to use this command.',
@@ -476,7 +495,7 @@ async function handleBackup(interaction) {
     await interaction.deferReply();
 
     // Fails with the reason if the server is off or isn't connected to the API
-    const server = interaction.options.getString('server') || FRIEND_WORLD;
+    const server = chosen || interaction.options.getString('server') || FRIEND_WORLD;
     await apiClient.backUp(server);
 
     const embed = new EmbedBuilder()
@@ -486,7 +505,7 @@ async function handleBackup(interaction) {
         .addFields({ name: '👤 Started By', value: `<@${interaction.user.id}>`, inline: true })
         .setTimestamp();
 
-    if (process.env.LOG_CHANNEL_ID) {
+    if (config.logChannelId) {
         embed.setFooter({ text: 'The result will appear in the log channel' });
     }
 
@@ -515,7 +534,7 @@ async function handleBackupEvery(interaction) {
 
 // The API creates the server and its code. This only passes the request on and
 // shows the answer, to the person who asked and nobody else: the code is a secret.
-async function handleLinkServer(interaction) {
+async function handleLinkServer(interaction, chosen) {
     if (!hasPermission(interaction)) {
         await interaction.reply({
             content: 'You do not have permission to use this command.',
@@ -526,14 +545,14 @@ async function handleLinkServer(interaction) {
 
     await interaction.deferReply({ ephemeral: true });
 
-    const { name, code } = await apiClient.linkWorld(interaction.options.getString('name'));
+    const { name, code } = await apiClient.linkWorld(chosen || interaction.options.getString('name'));
     refreshWorlds().catch(() => {});
 
     await interaction.editReply({ embeds: [codeEmbed(`🔗 Linked: ${name}`, code)] });
 }
 
 // The code for a server the API already knows, such as one from its worlds.json
-async function handleServerCode(interaction) {
+async function handleServerCode(interaction, chosen) {
     if (!hasPermission(interaction)) {
         await interaction.reply({
             content: 'You do not have permission to use this command.',
@@ -544,7 +563,7 @@ async function handleServerCode(interaction) {
 
     await interaction.deferReply({ ephemeral: true });
 
-    const server = interaction.options.getString('server') || FRIEND_WORLD;
+    const server = chosen || interaction.options.getString('server') || FRIEND_WORLD;
     const code = await apiClient.getServerCode(server);
 
     await interaction.editReply({ embeds: [codeEmbed(`🔑 Code for ${server}`, code)] });
@@ -610,6 +629,23 @@ function playerFields(players) {
     return fields;
 }
 
+const stateIcon = (world) => stateOf(world).title.split(' ')[0];
+
+// One world as a line in a list
+function worldSummary(world) {
+    let summary = stateOf(world).text;
+    if (world.players) summary = `${world.players.online}/${world.players.max} players`;
+    else if (world.external) summary = world.state === 'unknown' ? 'Not set up yet' : 'Not responding';
+    const lines = [summary];
+    const address = addressOf(world);
+    if (address && world.players) lines.push(`\`${address}\``);
+
+    return {
+        name: `${stateIcon(world)} ${world.name}${world.external ? ' (hosted elsewhere)' : ''}`,
+        value: lines.join('\n')
+    };
+}
+
 // Used by both /status and /ping-server. Every world, or one in detail.
 async function handleStatus(interaction) {
     await interaction.deferReply();
@@ -618,19 +654,7 @@ async function handleStatus(interaction) {
     if (!name) {
         const embed = new EmbedBuilder().setColor('#0099ff').setTitle('Tetracubed Worlds').setTimestamp();
 
-        for (const world of await refreshWorlds()) {
-            let summary = stateOf(world).text;
-            if (world.players) summary = `${world.players.online}/${world.players.max} players`;
-            else if (world.external) summary = world.state === 'unknown' ? 'Not set up yet' : 'Not responding';
-            const lines = [summary];
-            const address = addressOf(world);
-            if (address && world.players) lines.push(`\`${address}\``);
-
-            embed.addFields({
-                name: `${stateOf(world).title.split(' ')[0]} ${world.name}${world.external ? ' (hosted elsewhere)' : ''}`,
-                value: lines.join('\n')
-            });
-        }
+        for (const world of await refreshWorlds()) embed.addFields(worldSummary(world));
 
         await interaction.editReply({ embeds: [embed] });
         return;
@@ -818,20 +842,272 @@ async function updateBotStatus() {
     }
 }
 
+// --- The admin dashboard: /dashboard -------------------------------------------
+// One private message that redraws itself as its buttons and menus are used. A
+// control's customId is "dash:<action>:<world>:<setting>". Actions are carried out
+// by the same functions as the slash commands, so both behave alike.
+
+// Settings the API lets us change. It sends each world's current values and checks new ones.
+const SETTINGS = {
+    pause_minutes: { label: 'Pause when empty for', unit: 'minutes', off: 'never', max: 1440 },
+    keep_paused_days: { label: 'Stop fully after being paused for', unit: 'days', off: 'never', max: 365 },
+    backup_hours: { label: 'Back up every', unit: 'hours', off: 'off', max: 168 }
+};
+
+const settingValue = (key, value) => (value ? `${value} ${value === 1 ? SETTINGS[key].unit.slice(0, -1) : SETTINGS[key].unit}` : SETTINGS[key].off);
+
+const row = (...parts) => new ActionRowBuilder().addComponents(...parts);
+const button = (id, label, style = ButtonStyle.Secondary, disabled = false) =>
+    new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style).setDisabled(disabled);
+
+async function homeView(note) {
+    const found = await refreshWorlds();
+    const embed = new EmbedBuilder()
+        .setColor('#0099ff')
+        .setTitle('Tetracubed dashboard')
+        .setDescription(note || 'Choose a world or server to manage it.')
+        .addFields(found.slice(0, 25).map(worldSummary));
+
+    const pick = new StringSelectMenuBuilder()
+        .setCustomId('dash:pick')
+        .setPlaceholder('Choose a world or server')
+        .addOptions(found.slice(0, 25).map((world) => ({
+            label: world.name,
+            value: world.name,
+            description: world.external ? 'Hosted elsewhere' : 'On our AWS',
+            emoji: stateIcon(world)
+        })));
+
+    return {
+        embeds: [embed],
+        components: [
+            row(pick),
+            row(button('dash:home', '🔄 Refresh'), button('dash:link', '🔗 Link a server'), button('dash:bot', '⚙️ Bot settings'))
+        ]
+    };
+}
+
+async function worldView(name, note) {
+    const world = await apiClient.getWorld(name);
+    const { color, title, text } = stateOf(world);
+    const embed = new EmbedBuilder()
+        .setColor(color)
+        .setTitle(`${title}: ${world.name}`)
+        .setDescription(`${note ? `**${note}**\n\n` : ''}${world.players?.motd || (world.external && !world.players ? 'Not connected.' : text)}`);
+
+    const address = addressOf(world);
+    if (address && world.players) embed.addFields({ name: 'Address', value: `\`${address}\``, inline: true });
+    if (world.players) embed.addFields(playerFields(world.players));
+    for (const [key, value] of Object.entries(world.settings || {})) {
+        if (SETTINGS[key]) embed.addFields({ name: SETTINGS[key].label, value: settingValue(key, value), inline: true });
+    }
+
+    const busy = BUSY.includes(world.state);
+    const actions = world.external
+        ? [
+            // A backup is the mod's job, so it has to be connected
+            button(`dash:backup:${name}`, '💾 Back up now', ButtonStyle.Primary, !world.live),
+            button(`dash:code:${name}`, '🔑 Get its code')
+        ]
+        : [
+            button(`dash:start:${name}`, '▶️ Start', ButtonStyle.Success, busy || world.state === 'running'),
+            button(`dash:pause:${name}`, '⏸️ Pause', ButtonStyle.Primary, world.state !== 'running'),
+            button(`dash:stop:${name}`, '⏹️ Stop', ButtonStyle.Danger, busy || world.state === 'stopped')
+        ];
+    if (world.linked) actions.push(button(`dash:unlink:${name}`, '🔗 Unlink', ButtonStyle.Danger));
+
+    return {
+        embeds: [embed],
+        components: [
+            row(...actions),
+            row(button(`dash:settings:${name}`, '⚙️ Settings'), button(`dash:pick:${name}`, '🔄 Refresh'), button('dash:home', '⬅️ All worlds'))
+        ]
+    };
+}
+
+async function settingsView(name) {
+    const world = await apiClient.getWorld(name);
+    const keys = Object.keys(world.settings || {}).filter((key) => SETTINGS[key]);
+    const embed = new EmbedBuilder()
+        .setColor('#0099ff')
+        .setTitle(`⚙️ Settings: ${name}`)
+        .setDescription(keys.length ? 'Choose one to change it. Changes take effect straight away.' : 'This API has no settings to change here yet.');
+
+    const components = [row(button(`dash:pick:${name}`, `⬅️ Back to ${name}`))];
+    if (keys.length) {
+        components.unshift(row(new StringSelectMenuBuilder()
+            .setCustomId(`dash:setting:${name}`)
+            .setPlaceholder('Choose a setting')
+            .addOptions(keys.map((key) => ({
+                label: SETTINGS[key].label,
+                value: key,
+                description: `Now: ${settingValue(key, world.settings[key])}`
+            })))));
+    }
+    return { embeds: [embed], components };
+}
+
+// Where she posts. Kept in config.json, which deploys leave alone.
+function botView(note) {
+    const shown = (id) => (id ? `<#${id}>` : 'Off');
+    const embed = new EmbedBuilder()
+        .setColor('#0099ff')
+        .setTitle('⚙️ Bot settings')
+        .setDescription(note ? `**${note}**` : 'Choose a channel to change it, or clear the choice to turn it off.')
+        .addFields(
+            { name: '📣 Announcements', value: `${shown(config.notificationChannelId)}\nWorlds starting, pausing and stopping` },
+            { name: '🧾 API log', value: `${shown(config.logChannelId)}\nKeep this one private: it holds internal details` }
+        );
+
+    const channelMenu = (id, placeholder) => new ChannelSelectMenuBuilder()
+        .setCustomId(id)
+        .setPlaceholder(placeholder)
+        .setChannelTypes(ChannelType.GuildText)
+        .setMinValues(0)
+        .setMaxValues(1);
+
+    return {
+        embeds: [embed],
+        components: [
+            row(channelMenu('dash:notify', '📣 Announcements channel')),
+            row(channelMenu('dash:logs', '🧾 API log channel')),
+            row(button('dash:home', '⬅️ All worlds'))
+        ]
+    };
+}
+
+function ask(id, title, label, placeholder) {
+    return new ModalBuilder().setCustomId(id).setTitle(title).addComponents(row(
+        new TextInputBuilder().setCustomId('value').setLabel(label).setPlaceholder(placeholder)
+            .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(20)
+    ));
+}
+
+async function handleDashboard(interaction) {
+    if (!hasPermission(interaction)) {
+        await interaction.reply({
+            content: 'You do not have permission to use this command.',
+            ephemeral: true
+        });
+        return;
+    }
+
+    await interaction.deferReply({ ephemeral: true });
+    await interaction.editReply(await homeView());
+}
+
+// A button, menu or pop-up form on the dashboard was used
+async function handleDashboardControl(interaction) {
+    if (!hasPermission(interaction)) {
+        await interaction.reply({
+            content: 'You do not have permission to use this.',
+            ephemeral: true
+        });
+        return;
+    }
+
+    const [, action, name, key] = interaction.customId.split(':');
+    // Redraw the dashboard. Asking the API can take longer than the 3 seconds Discord allows.
+    const redraw = async (view) => {
+        await interaction.deferUpdate();
+        await interaction.editReply(await view());
+    };
+
+    switch (action) {
+        case 'home':
+            await redraw(() => homeView());
+            break;
+        case 'pick':
+            await redraw(() => worldView(name || interaction.values[0]));
+            break;
+        case 'settings':
+            await redraw(() => settingsView(name));
+            break;
+
+        // These answer with a message of their own, as the slash commands do
+        case 'start':
+        case 'pause':
+        case 'stop':
+            await handleChange(interaction, action, name);
+            break;
+        case 'backup':
+            await handleBackup(interaction, name);
+            break;
+        case 'code':
+            await handleServerCode(interaction, name);
+            break;
+
+        case 'unlink':
+            await interaction.update({
+                embeds: [new EmbedBuilder()
+                    .setColor('#ff0000')
+                    .setTitle(`Unlink ${name}?`)
+                    .setDescription('Its code stops working at once, so its mod can no longer connect. Its backups are kept.')],
+                components: [row(button(`dash:unlinked:${name}`, 'Yes, unlink it', ButtonStyle.Danger), button(`dash:pick:${name}`, 'Cancel'))]
+            });
+            break;
+        case 'unlinked':
+            await interaction.deferUpdate();
+            await apiClient.unlinkWorld(name);
+            await interaction.editReply(await homeView(`**${name}** is unlinked, and its code no longer works.`));
+            break;
+
+        case 'setting': {
+            const chosen = interaction.values[0];
+            const { label, unit, off, max } = SETTINGS[chosen];
+            await interaction.showModal(ask(
+                `dash:set:${name}:${chosen}`, label,
+                `${unit[0].toUpperCase()}${unit.slice(1)}, 0 to ${max} (0 = ${off})`, 'A whole number'
+            ));
+            break;
+        }
+        case 'set': {
+            const typed = interaction.fields.getTextInputValue('value').trim();
+            if (!/^\d{1,6}$/.test(typed)) throw new Error(`"${typed}" isn't a whole number.`);
+            await interaction.deferUpdate();
+            await apiClient.changeSetting(name, key, Number(typed));
+            await interaction.editReply(await worldView(name, `${SETTINGS[key].label}: ${settingValue(key, Number(typed))}`));
+            break;
+        }
+
+        case 'link':
+            await interaction.showModal(ask('dash:linked', 'Link a server', 'A short name for it', 'lowercase letters, numbers and dashes'));
+            break;
+        case 'linked':
+            await handleLinkServer(interaction, interaction.fields.getTextInputValue('value').trim());
+            break;
+
+        case 'bot':
+            await interaction.update(botView());
+            break;
+        case 'notify':
+        case 'logs': {
+            const channel = interaction.values[0] || null;
+            config[action === 'notify' ? 'notificationChannelId' : 'logChannelId'] = channel;
+            saveConfig();
+            const [goes, off] = action === 'notify'
+                ? ['Announcements now go to', 'Announcements are off']
+                : ['The API log now goes to', 'The API log is off'];
+            await interaction.update(botView(channel ? `${goes} <#${channel}>` : off));
+            break;
+        }
+    }
+}
+
 // Copy the API's log to a private channel. Ids are microseconds since 1970, so
-// this starts from now. Without LOG_CHANNEL_ID it does nothing.
+// this starts from now. Without a log channel it does nothing.
 let lastLogId = Date.now() * 1000;
 let copyingLogs = false;
 
 async function copyLogs() {
-    if (!process.env.LOG_CHANNEL_ID || copyingLogs) return;
+    if (!config.logChannelId || copyingLogs) return;
     copyingLogs = true;
 
     try {
         const lines = await apiClient.getLogs(lastLogId);
         if (!lines.length) return;
 
-        const channel = await client.channels.fetch(process.env.LOG_CHANNEL_ID);
+        const channel = await client.channels.fetch(config.logChannelId);
         const icons = { WARNING: '⚠️ ', ERROR: '❌ ', CRITICAL: '❌ ' };
 
         // As few messages as possible: Discord allows 2000 characters in each
