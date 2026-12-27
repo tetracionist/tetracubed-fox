@@ -96,7 +96,7 @@ async function safeReply(interaction, payload) {
 
 // World names in the API's worlds.json
 const MAIN_WORLD = 'tetracubed';
-const FRIEND_WORLD = 'friends-world';
+const FRIEND_WORLD = 'terrigard';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
