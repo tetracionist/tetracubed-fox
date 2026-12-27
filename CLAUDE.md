@@ -41,6 +41,8 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **Has a server ever linked?** The API remembers when each mod first and last connected (`world.connected`, null if never). Lists and the dashboard show "never connected" or "last connected 2 hours ago" for a server that isn't answering, so a link that silently failed is visible.
 
+**Mods.** Each server's mod tells the API what's installed when it starts, and the dashboard's **Mods** button lists them. The API looks each up on Modrinth; one found nowhere else is marked, and that server's backups keep a copy of it. The names come from that server, so escape them.
+
 **`/whitelist`** has the mod on a running server add, remove or list players, or turn the whitelist on or off. The reply is whatever the server said. It only works while that server is online with its mod connected. On a server hosted elsewhere, its owner must also have switched it on in the mod's settings, and the same goes for restoring; the API explains when they haven't.
 
 **Restoring a backup** is asked for from the dashboard. It happens the next time that server starts, because a world can't be swapped while it's open, and the world it replaces is kept beside it.
