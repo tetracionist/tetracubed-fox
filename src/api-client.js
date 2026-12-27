@@ -72,14 +72,15 @@ export class TetracubedAPIClient {
         }
     }
 
-    // Link a server hosted elsewhere. The API creates it and returns the code for its mod.
-    async linkWorld(name) {
+    // Add a world. With no details it's a server hosted elsewhere, and the reply holds the
+    // code for its mod. With { hosted: true, size } the API creates one on AWS.
+    async addWorld(name, details = {}) {
         await this.ensureAuthenticated();
 
         try {
             const response = await axios.post(
                 `${this.baseURL}/worlds`,
-                { name },
+                { name, ...details },
                 {
                     headers: {
                         'Authorization': `Bearer ${this.accessToken}`
@@ -90,10 +91,10 @@ export class TetracubedAPIClient {
 
             return response.data;
         } catch (error) {
-            // Never log a successful reply: it holds the code
-            console.error('Linking a server failed:', error.response?.data || error.message);
+            // Never log a successful reply: it can hold a code
+            console.error('Adding a world failed:', error.response?.data || error.message);
             const detail = error.response?.data?.detail;
-            throw new Error((Array.isArray(detail) ? detail[0]?.msg : detail) || 'Failed to link the server');
+            throw new Error((Array.isArray(detail) ? detail[0]?.msg : detail) || 'Failed to add the world');
         }
     }
 
@@ -120,25 +121,9 @@ export class TetracubedAPIClient {
         }
     }
 
-    async unlinkWorld(name) {
-        await this.ensureAuthenticated();
-
-        try {
-            const response = await axios.delete(
-                `${this.baseURL}/worlds/${encodeURIComponent(name)}`,
-                {
-                    headers: {
-                        'Authorization': `Bearer ${this.accessToken}`
-                    },
-                    timeout: 15000
-                }
-            );
-
-            return response.data;
-        } catch (error) {
-            console.error('Unlinking a server failed:', error.response?.data || error.message);
-            throw new Error(error.response?.data?.detail || 'Failed to unlink the server');
-        }
+    // Remove a world that was added from here. The API refuses one on AWS that isn't fully stopped.
+    async removeWorld(name) {
+        return this.request('delete', `/worlds/${encodeURIComponent(name)}`, undefined, 'Failed to remove the world');
     }
 
     // Every world, with its state and who's playing
