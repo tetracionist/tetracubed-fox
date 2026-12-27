@@ -112,6 +112,16 @@ async function refreshWorlds() {
     return worlds;
 }
 
+// Whether the API can be used right now, and if not, why
+async function apiHealth() {
+    try {
+        const found = await refreshWorlds();
+        return { ok: true, text: `connected, and it has ${found.length} worlds (${found.map((world) => world.name).join(', ')})` };
+    } catch (error) {
+        return { ok: false, text: error.message };
+    }
+}
+
 // Worlds that run on our AWS, as opposed to servers hosted elsewhere
 const ownWorldNames = () => worlds.filter((world) => !world.external).map((world) => world.name);
 
@@ -678,10 +688,13 @@ async function handlePing(interaction) {
         .setTitle('🏓 Pong!')
         .addFields(
             { name: 'Bot Latency', value: `${botLatency}ms`, inline: true },
-            { name: 'API Latency', value: `${apiLatency}ms`, inline: true },
+            { name: 'Discord Latency', value: `${apiLatency}ms`, inline: true },
             { name: 'Status', value: botLatency < 200 ? '✅ Excellent' : botLatency < 500 ? '⚠️ Good' : '🔴 Slow', inline: true }
         )
         .setTimestamp();
+
+    const health = await apiHealth();
+    pingEmbed.addFields({ name: 'Tetracubed API', value: `${health.ok ? '✅' : '❌'} ${health.text}`.slice(0, 1024) });
 
     await interaction.editReply({ content: null, embeds: [pingEmbed] });
 }
@@ -769,8 +782,11 @@ async function updateBotStatus() {
             status: online.length ? 'online' : state.color === '#ffaa00' ? 'dnd' : 'idle'
         });
     } catch (error) {
-        // API error - keep the last status
         console.error('Error updating bot status:', error.message);
+        client.user.setPresence({
+            activities: [{ name: "⚠️ Can't reach the API", type: 3 }],
+            status: 'dnd'
+        });
     }
 }
 
@@ -820,6 +836,10 @@ client.once('ready', async () => {
 
     // Register slash commands
     await registerCommands();
+
+    // Say plainly whether the API can be used: the deploy log shows these lines
+    const health = await apiHealth();
+    console.log(health.ok ? `Tetracubed API: ${health.text}` : `TETRACUBED API PROBLEM: ${health.text}`);
 
     // Set initial bot status
     await updateBotStatus();

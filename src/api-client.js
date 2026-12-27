@@ -2,7 +2,7 @@ import axios from 'axios';
 
 export class TetracubedAPIClient {
     constructor(baseURL, username, password) {
-        this.baseURL = baseURL;
+        this.baseURL = baseURL.replace(/\/+$/, ''); // a trailing slash would break every address
         this.username = username;
         this.password = password;
         this.accessToken = null;
@@ -31,8 +31,14 @@ export class TetracubedAPIClient {
 
             return true;
         } catch (error) {
-            console.error('Authentication failed:', error.response?.data || error.message);
-            throw new Error('Failed to authenticate with Tetracubed API');
+            // Say which setting is wrong, as this is the first thing to fail after a deploy.
+            const status = error.response?.status;
+            let reason = `nothing answered at API_BASE_URL (${error.code || error.message})`;
+            if (status === 401) reason = 'the API refused API_USERNAME or API_PASSWORD';
+            else if (status === 404) reason = "API_BASE_URL reaches a server, but not the API's login. Check it for an extra path";
+            else if (status) reason = `the API replied with error ${status}`;
+
+            throw new Error(`Can't log in to the Tetracubed API: ${reason}`);
         }
     }
 
