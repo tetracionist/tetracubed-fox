@@ -237,7 +237,7 @@ const commands = [
     },
     {
         name: 'remove-world',
-        description: 'Remove a world or server that was added from Discord',
+        description: 'Take a world or server off the list. What it saved is kept',
         options: [{ ...worldOption, description: 'Which one', required: true }]
     },
     {
@@ -365,7 +365,7 @@ client.on('interactionCreate', async (interaction) => {
         if (focused.name === 'server') {
             suggested = worlds.filter((world) => world.external);
         } else if (command === 'remove-world') {
-            suggested = worlds.filter((world) => world.linked); // only what was added from here
+            suggested = worlds.filter((world) => world.removable ?? world.linked); // all but the main one
         } else if (['status', 'ping-server', 'whitelist'].includes(command)) {
             suggested = worlds;
         }
@@ -667,7 +667,7 @@ async function handleRemoveWorld(interaction) {
 
     await interaction.deferReply();
 
-    // The API refuses one on AWS that isn't fully stopped, and anything that wasn't added from here
+    // The API refuses the main world, and one on AWS that isn't fully stopped
     const name = interaction.options.getString('world');
     await apiClient.removeWorld(name);
     refreshWorlds().catch(() => {});
@@ -1039,8 +1039,9 @@ async function worldView(name, note) {
             button(`dash:pause:${name}`, '⏸️ Pause', ButtonStyle.Primary, world.state !== 'running'),
             button(`dash:stop:${name}`, '⏹️ Stop', ButtonStyle.Danger, busy || world.state === 'stopped')
         ];
-    // Only what was added from here can be removed, and one on AWS only once it's fully off
-    if (world.linked) {
+    // Any world but the main one can be removed, and one on AWS only once it's fully off.
+    // An older API only allows it for worlds that were added from here.
+    if (world.removable ?? world.linked) {
         actions.push(button(`dash:remove:${name}`, '🗑️ Remove', ButtonStyle.Danger, !world.external && world.state !== 'stopped'));
     }
 
@@ -1286,7 +1287,7 @@ async function handleDashboardControl(interaction) {
                     .setTitle(`Remove ${name}?`)
                     .setDescription(hosted
                         ? "It's taken off the list. Its saved world stays in S3, so adding a world with the same name brings it back."
-                        : 'Its code stops working at once, so its mod can no longer connect. Its backups are kept.')],
+                        : 'Its code stops working at once, so its mod can no longer connect. Its backups are kept, and adding the same name again links it afresh.')],
                 components: [row(button(`dash:removed:${name}`, 'Yes, remove it', ButtonStyle.Danger), button(`dash:pick:${name}`, 'Cancel'))]
             });
             break;
