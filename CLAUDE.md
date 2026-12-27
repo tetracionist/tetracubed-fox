@@ -51,7 +51,7 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 ## Deployment
 
-Pushes to `main` trigger `.github/workflows/deploy.yml`, which rsyncs the repo over SSH (as `SSH_USER` into `REMOTE_DIR`), writes `.env` from GitHub secrets, runs `npm install --omit=dev`, refreshes the systemd unit if it changed, and restarts the service. The job then tails the last 6 minutes of logs so startup errors show up in the Actions log.
+Pushes to `main` trigger `.github/workflows/deploy.yml`, which rsyncs the repo over SSH (as `SSH_USER` into `REMOTE_DIR`), writes `.env` from GitHub secrets, runs `npm install --omit=dev`, refreshes the systemd unit if it changed, and restarts the service. The job then waits 20 seconds and shows the last 2 minutes of logs, so the bot's first lines (logging in to Discord and the API) are in the Actions log, and fails if the service isn't running.
 
 **Two deploy targets, two setups — the workflow is now no-sudo (`systemctl --user`).**
 
