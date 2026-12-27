@@ -100,42 +100,104 @@ const FRIEND_WORLD = 'friends-world';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Wait for the Minecraft server to come online, for when the start API call
-// times out while provisioning is still finishing.
-async function waitForServerUp(maxWaitMs, intervalMs = 30000) {
-    const deadline = Date.now() + maxWaitMs;
+// The address players use. SERVER_HOSTNAME is the main world's fixed name.
+const addressOf = (world) => (world.name === MAIN_WORLD && process.env.SERVER_HOSTNAME) || world.address;
 
+// Every world the API knows, kept for the `world` option's suggestions (Discord
+// allows 3 seconds to answer those, too short to ask the API) and the bot's status.
+let worlds = [];
+
+async function refreshWorlds() {
+    worlds = await apiClient.listWorlds();
+    return worlds;
+}
+
+// Worlds that run on our AWS, as opposed to servers hosted elsewhere
+const ownWorldNames = () => worlds.filter((world) => !world.external).map((world) => world.name);
+
+const worldOption = {
+    name: 'world',
+    description: 'Which world. Leave empty for the main one',
+    type: 3, // STRING type
+    required: false,
+    autocomplete: true
+};
+
+// A server hosted elsewhere, for the commands that only apply to those
+const serverOption = {
+    name: 'server',
+    description: "Which server. Leave empty for our friend's",
+    type: 3, // STRING type
+    required: false,
+    autocomplete: true
+};
+
+const POLL_MS = 15000;
+const BUSY = ['starting', 'pausing', 'stopping'];
+
+// Start, pause or stop a world and wait for it to finish. The API does the work
+// in the background and several worlds can be on at once, so this checks back
+// rather than holding one request open. Returns the world as it ends up.
+async function changeWorld(name, action) {
+    await apiClient.changeWorld(name, action);
+
+    const deadline = Date.now() + 45 * 60 * 1000;
     while (Date.now() < deadline) {
+        await sleep(POLL_MS);
+
+        let world;
         try {
-            const world = await apiClient.getWorld(MAIN_WORLD);
-            if (world.players) return { public_ip: world.address };
+            world = await apiClient.getWorld(name);
         } catch (error) {
-            // Not up yet — keep polling
+            continue; // the API may be restarting
         }
 
-        await sleep(intervalMs);
+        if (BUSY.includes(world.state)) continue;
+        if (world.state === 'failed') throw new Error(world.error || `The ${action} failed. An admin can check the API logs.`);
+        return world;
     }
 
-    throw new Error('The start request timed out and the server has not come online yet. It may still be provisioning — check `/ping-server` in a few minutes.');
+    throw new Error(`**${name}** is still busy after 45 minutes. Check \`/status\` later.`);
 }
 
 // Define slash commands
 const commands = [
     {
         name: 'start',
-        description: 'Start the Tetracubed Minecraft server'
+        description: 'Start a Minecraft world',
+        options: [worldOption]
     },
     {
         name: 'pause',
-        description: 'Save and switch off the server, ready for a quick start next time'
+        description: 'Save and switch off a world, ready for a quick start next time',
+        options: [worldOption]
     },
     {
         name: 'backup',
-        description: "Back up our friend's world now"
+        description: 'Back up a server hosted elsewhere now',
+        options: [serverOption]
+    },
+    {
+        name: 'link-server',
+        description: 'Link a Minecraft server hosted elsewhere, and get the code for its mod',
+        options: [
+            {
+                name: 'name',
+                description: 'A short name for it: lowercase letters, numbers and dashes',
+                type: 3, // STRING type
+                required: true,
+                max_length: 20
+            }
+        ]
+    },
+    {
+        name: 'unlink-server',
+        description: 'Remove a linked server and cancel its code',
+        options: [{ ...serverOption, description: 'Which server', required: true }]
     },
     {
         name: 'backup-every',
-        description: "Set how often our friend's world backs up",
+        description: 'Set how often a server hosted elsewhere backs up',
         options: [
             {
                 name: 'hours',
@@ -144,16 +206,19 @@ const commands = [
                 required: true,
                 min_value: 1,
                 max_value: 168
-            }
+            },
+            serverOption
         ]
     },
     {
         name: 'stop',
-        description: 'Stop the Tetracubed Minecraft server'
+        description: 'Stop a Minecraft world',
+        options: [worldOption]
     },
     {
         name: 'status',
-        description: "See if the server is on, its address and who's playing"
+        description: "See which worlds are on and who's playing",
+        options: [{ ...worldOption, description: 'One world in detail. Leave empty for all of them' }]
     },
     {
         name: 'info',
@@ -183,7 +248,8 @@ const commands = [
     },
     {
         name: 'ping-server',
-        description: 'Same as /status'
+        description: 'Same as /status',
+        options: [{ ...worldOption, description: 'One world in detail. Leave empty for all of them' }]
     },
     {
         name: 'friend-status',
@@ -227,6 +293,22 @@ function hasPermission(interaction) {
 
 // Handle slash commands
 client.on('interactionCreate', async (interaction) => {
+    if (interaction.isAutocomplete()) {
+        // Suggestions for the `world` and `server` options
+        const focused = interaction.options.getFocused(true);
+        const command = interaction.commandName;
+        let suggested = worlds.filter((world) => !world.external); // what /start, /pause and /stop can act on
+        if (focused.name === 'server') {
+            suggested = worlds.filter((world) => world.external && (world.linked || command !== 'unlink-server'));
+        } else if (['status', 'ping-server'].includes(command)) {
+            suggested = worlds;
+        }
+        const typed = focused.value.toLowerCase();
+        const matches = suggested.map((world) => world.name).filter((name) => name.includes(typed)).slice(0, 25);
+        await interaction.respond(matches.map((name) => ({ name, value: name }))).catch(() => {});
+        return;
+    }
+
     if (!interaction.isChatInputCommand()) return;
 
     const { commandName } = interaction;
@@ -234,19 +316,25 @@ client.on('interactionCreate', async (interaction) => {
     try {
         switch (commandName) {
             case 'start':
-                await handleStart(interaction);
+                await handleChange(interaction, 'start');
                 break;
             case 'pause':
-                await handlePause(interaction);
+                await handleChange(interaction, 'pause');
                 break;
             case 'stop':
-                await handleStop(interaction);
+                await handleChange(interaction, 'stop');
                 break;
             case 'backup':
                 await handleBackup(interaction);
                 break;
             case 'backup-every':
                 await handleBackupEvery(interaction);
+                break;
+            case 'link-server':
+                await handleLinkServer(interaction);
+                break;
+            case 'unlink-server':
+                await handleUnlinkServer(interaction);
                 break;
             case 'status':
                 await handleStatus(interaction);
@@ -287,7 +375,26 @@ client.on('interactionCreate', async (interaction) => {
     }
 });
 
-async function handleStart(interaction) {
+// What to say while a world changes, and once it has
+const CHANGES = {
+    start: {
+        doing: 'Starting', wait: '10-15 minutes, or less if it was paused. Longer if another world is changing too.',
+        done: 'running', color: '#00ff00', title: '✅ World Started', by: 'Started By'
+    },
+    pause: {
+        doing: 'Pausing', wait: 'A few minutes, while the world is saved',
+        done: 'paused', color: '#ff6600', title: '⏸️ World Paused', by: 'Paused By',
+        text: 'The server is off and the world is saved. Use `/start` to pick up where you left off.'
+    },
+    stop: {
+        doing: 'Stopping', wait: '5-10 minutes, while the world is saved',
+        done: 'stopped', color: '#ff6600', title: '✅ World Stopped', by: 'Stopped By',
+        text: 'The server is shut down and the world is safely saved to S3.'
+    }
+};
+
+// /start, /pause and /stop
+async function handleChange(interaction, action) {
     if (!hasPermission(interaction)) {
         await interaction.reply({
             content: 'You do not have permission to use this command.',
@@ -296,66 +403,9 @@ async function handleStart(interaction) {
         return;
     }
 
-    await interaction.deferReply();
-
-    const startEmbed = new EmbedBuilder()
-        .setColor('#ffaa00')
-        .setTitle('⏳ Starting Tetracubed Server')
-        .setDescription('Please wait while the server provisions...')
-        .addFields(
-            { name: 'Status', value: '🔄 Provisioning AWS infrastructure', inline: false },
-            { name: 'Estimated Time', value: '10-15 minutes, or less if it was paused', inline: true },
-            { name: 'Started By', value: `<@${interaction.user.id}>`, inline: true }
-        )
-        .setFooter({ text: 'This message will update when complete' })
-        .setTimestamp();
-
-    await interaction.editReply({ embeds: [startEmbed] });
-
-    let result;
-    try {
-        result = await apiClient.startServer();
-    } catch (error) {
-        if (!error.isTimeout) throw error;
-
-        const stillStartingEmbed = new EmbedBuilder()
-            .setColor('#ffaa00')
-            .setTitle('⏳ Still Starting...')
-            .setDescription('Provisioning is taking longer than usual. Waiting for the server to come online...')
-            .setTimestamp();
-
-        await safeReply(interaction, { embeds: [stillStartingEmbed] });
-
-        result = await waitForServerUp(15 * 60 * 1000);
-    }
-
-    const serverAddress = process.env.SERVER_HOSTNAME || result.public_ip;
-
-    const successEmbed = new EmbedBuilder()
-        .setColor('#00ff00')
-        .setTitle('✅ Server Started Successfully!')
-        .setDescription(`**The Minecraft server is now online!**\n\nConnect using: \`${serverAddress}\``)
-        .addFields(
-            { name: '🌐 Server Address', value: `\`${serverAddress || 'N/A'}\``, inline: true },
-            { name: '👤 Started By', value: `<@${interaction.user.id}>`, inline: true },
-            { name: '📋 Next Steps', value: '• Open Minecraft\n• Go to Multiplayer\n• Add Server with the address above\n• Join and play!', inline: false }
-        )
-        .setTimestamp();
-
-    await safeReply(interaction, { embeds: [successEmbed] });
-
-    // Send notification to channel
-    await sendNotification(successEmbed);
-}
-
-async function handlePause(interaction) {
-    if (!hasPermission(interaction)) {
-        await interaction.reply({
-            content: 'You do not have permission to use this command.',
-            ephemeral: true
-        });
-        return;
-    }
+    const name = interaction.options.getString('world') || MAIN_WORLD;
+    const change = CHANGES[action];
+    const user = { name: `👤 ${change.by}`, value: `<@${interaction.user.id}>`, inline: true };
 
     await interaction.deferReply();
 
@@ -363,35 +413,39 @@ async function handlePause(interaction) {
         embeds: [
             new EmbedBuilder()
                 .setColor('#ffaa00')
-                .setTitle('⏳ Pausing Tetracubed Server')
-                .setDescription('Saving the world and switching the server off...')
+                .setTitle(`⏳ ${change.doing} ${name}`)
+                .addFields({ name: 'Estimated Time', value: change.wait }, user)
                 .setFooter({ text: 'This message will update when complete' })
                 .setTimestamp()
         ]
     });
 
-    const result = await apiClient.pauseServer();
+    const world = await changeWorld(name, action);
 
-    // It may already have been off
-    if (!result.message?.includes('paused successfully')) {
-        await safeReply(interaction, { content: result.message, embeds: [] });
+    // It may not have ended up where we asked: already off, or something else changed it
+    if (world.state !== change.done) {
+        const content = action === 'start'
+            ? `**${name}** didn't start, and is now ${world.state}. An admin can check the API logs.`
+            : `**${name}** is ${world.state}, so there was nothing to ${action}.`;
+        await safeReply(interaction, { content, embeds: [] });
         return;
     }
 
-    const pausedEmbed = new EmbedBuilder()
-        .setColor('#ff6600')
-        .setTitle('⏸️ Server Paused')
-        .setDescription('**The Minecraft server is off and the world is saved.**\n\nUse `/start` to pick up where you left off.')
-        .addFields({ name: '👤 Paused By', value: `<@${interaction.user.id}>`, inline: true })
+    const address = addressOf(world);
+    const doneEmbed = new EmbedBuilder()
+        .setColor(change.color)
+        .setTitle(`${change.title}: ${name}`)
+        .setDescription(action === 'start' ? `**It's online!** Connect using: \`${address || 'N/A'}\`` : change.text)
+        .addFields(user)
         .setTimestamp();
 
-    await safeReply(interaction, { embeds: [pausedEmbed] });
+    await safeReply(interaction, { embeds: [doneEmbed] });
 
     // Send notification to channel
-    await sendNotification(pausedEmbed);
+    await sendNotification(doneEmbed);
 }
 
-// The friend's world is the only one with backups. Ours is saved to S3 by /pause and /stop.
+// Only servers hosted elsewhere have backups. Ours are saved to S3 by /pause and /stop.
 async function handleBackup(interaction) {
     if (!hasPermission(interaction)) {
         await interaction.reply({
@@ -404,12 +458,13 @@ async function handleBackup(interaction) {
     await interaction.deferReply();
 
     // Fails with the reason if the server is off or isn't connected to the API
-    await apiClient.backUp(FRIEND_WORLD);
+    const server = interaction.options.getString('server') || FRIEND_WORLD;
+    await apiClient.backUp(server);
 
     const embed = new EmbedBuilder()
         .setColor('#0099ff')
         .setTitle('💾 Backup Started')
-        .setDescription("Our friend's server is saving and uploading its world. This can take a while for a big world, and nobody needs to leave.")
+        .setDescription(`**${server}** is saving and uploading what has changed. Nobody needs to leave.`)
         .addFields({ name: '👤 Started By', value: `<@${interaction.user.id}>`, inline: true })
         .setTimestamp();
 
@@ -432,14 +487,46 @@ async function handleBackupEvery(interaction) {
     await interaction.deferReply();
 
     const hours = interaction.options.getInteger('hours');
-    await apiClient.setBackupHours(FRIEND_WORLD, hours);
+    const server = interaction.options.getString('server') || FRIEND_WORLD;
+    await apiClient.setBackupHours(server, hours);
 
     await interaction.editReply({
-        content: `💾 Our friend's world now backs up every ${hours === 1 ? 'hour' : `${hours} hours`}, whenever someone has played since the last one.`
+        content: `💾 **${server}** now backs up every ${hours === 1 ? 'hour' : `${hours} hours`}, whenever someone has played since the last one.`
     });
 }
 
-async function handleStop(interaction) {
+// The API creates the server and its code. This only passes the request on and
+// shows the answer, to the person who asked and nobody else: the code is a secret.
+async function handleLinkServer(interaction) {
+    if (!hasPermission(interaction)) {
+        await interaction.reply({
+            content: 'You do not have permission to use this command.',
+            ephemeral: true
+        });
+        return;
+    }
+
+    await interaction.deferReply({ ephemeral: true });
+
+    const { name, code } = await apiClient.linkWorld(interaction.options.getString('name'));
+    refreshWorlds().catch(() => {});
+
+    const embed = new EmbedBuilder()
+        .setColor('#00ff00')
+        .setTitle(`🔗 Linked: ${name}`)
+        .setDescription(`Send this code **privately** to whoever runs that server. Only you can see this message.\n\`\`\`\n${code}\n\`\`\``)
+        .addFields(
+            {
+                name: 'What they do',
+                value: '1. Put the [Tetracubed Core mod](https://github.com/tetracionist/tetracubed-core/releases/latest) for their Minecraft version, and Fabric API, in the `mods` folder\n2. Start the server once, then stop it\n3. Paste the code into `config/tetracubed/config.json` as `"code"`\n4. Start the server again'
+            },
+            { name: 'Then', value: 'It appears in `/status` once its mod connects. `/backup-every` turns on backups for it, and `/unlink-server` cancels the code.' }
+        );
+
+    await interaction.editReply({ embeds: [embed] });
+}
+
+async function handleUnlinkServer(interaction) {
     if (!hasPermission(interaction)) {
         await interaction.reply({
             content: 'You do not have permission to use this command.',
@@ -450,38 +537,13 @@ async function handleStop(interaction) {
 
     await interaction.deferReply();
 
-    const stopEmbed = new EmbedBuilder()
-        .setColor('#ffaa00')
-        .setTitle('⏳ Stopping Tetracubed Server')
-        .setDescription('Please wait while the server shuts down safely...')
-        .addFields(
-            { name: 'Status', value: '🔄 Saving world data and deprovisioning', inline: false },
-            { name: 'Estimated Time', value: '5-10 minutes', inline: true },
-            { name: 'Stopped By', value: `<@${interaction.user.id}>`, inline: true }
-        )
-        .setFooter({ text: 'This message will update when complete' })
-        .setTimestamp();
+    const server = interaction.options.getString('server');
+    await apiClient.unlinkWorld(server);
+    refreshWorlds().catch(() => {});
 
-    await interaction.editReply({ embeds: [stopEmbed] });
-
-    const result = await apiClient.stopServer();
-
-    const successEmbed = new EmbedBuilder()
-        .setColor('#ff6600')
-        .setTitle('✅ Server Stopped Successfully')
-        .setDescription('**The Minecraft server has been shut down.**\n\nWorld data has been safely saved to S3.')
-        .addFields(
-            { name: '💾 Status', value: 'World data backed up', inline: true },
-            { name: '👤 Stopped By', value: `<@${interaction.user.id}>`, inline: true },
-            { name: '⏱️ Time Taken', value: '~5-10 min', inline: true },
-            { name: '🔄 Restart', value: 'Use `/start` when you want to play again', inline: false }
-        )
-        .setTimestamp();
-
-    await safeReply(interaction, { embeds: [successEmbed] });
-
-    // Send notification to channel
-    await sendNotification(successEmbed);
+    await interaction.editReply({
+        content: `🔗 **${server}** is unlinked, and its code no longer works. Any backups it made are kept.`
+    });
 }
 
 // What each state the API reports looks like. "running" with nobody answering
@@ -493,7 +555,7 @@ const STATES = {
     pausing: { color: '#ffaa00', title: '⏳ Server Pausing...', text: 'The world is being saved.' },
     stopping: { color: '#ffaa00', title: '⏳ Server Stopping...', text: 'The world is being saved.' },
     paused: { color: '#0099ff', title: '⏸️ Server Paused', text: 'The world is saved. Use `/start` to pick up where you left off.' },
-    stopped: { color: '#ff0000', title: '🔴 Server Offline', text: 'Use `/start` to launch the server.' },
+    stopped: { color: '#ff0000', title: '🔴 Server Offline', text: 'Off. Use `/start` to launch it.' },
     failed: { color: '#ff0000', title: '⚠️ Something Went Wrong', text: 'The last start, pause or stop failed. An admin can check the API logs.' },
     unknown: { color: '#808080', title: '❔ Status Unknown', text: "The API couldn't check the server. An admin can check the API logs." }
 };
@@ -510,19 +572,41 @@ function playerFields(players) {
     return fields;
 }
 
-// Used by both /status and /ping-server
+// Used by both /status and /ping-server. Every world, or one in detail.
 async function handleStatus(interaction) {
     await interaction.deferReply();
 
-    const world = await apiClient.getWorld(MAIN_WORLD);
+    const name = interaction.options.getString('world');
+    if (!name) {
+        const embed = new EmbedBuilder().setColor('#0099ff').setTitle('Tetracubed Worlds').setTimestamp();
+
+        for (const world of await refreshWorlds()) {
+            let summary = stateOf(world).text;
+            if (world.players) summary = `${world.players.online}/${world.players.max} players`;
+            else if (world.external) summary = world.state === 'unknown' ? 'Not set up yet' : 'Not responding';
+            const lines = [summary];
+            const address = addressOf(world);
+            if (address && world.players) lines.push(`\`${address}\``);
+
+            embed.addFields({
+                name: `${stateOf(world).title.split(' ')[0]} ${world.name}${world.external ? ' (hosted elsewhere)' : ''}`,
+                value: lines.join('\n')
+            });
+        }
+
+        await interaction.editReply({ embeds: [embed] });
+        return;
+    }
+
+    const world = await apiClient.getWorld(name);
     const { color, title, text } = stateOf(world);
     const embed = new EmbedBuilder()
         .setColor(color)
-        .setTitle(title)
+        .setTitle(`${title}: ${world.name}`)
         .setDescription(world.players?.motd || text)
         .setTimestamp();
 
-    const address = process.env.SERVER_HOSTNAME || world.address;
+    const address = addressOf(world);
     if (address && (world.players || world.state === 'running')) {
         embed.addFields({ name: 'Address', value: `\`${address}\``, inline: true });
     }
@@ -667,16 +751,22 @@ async function handleFriendStatus(interaction) {
     await interaction.editReply({ embeds: [embed] });
 }
 
-// Show the server's state as the bot's own status
+// Show our worlds as the bot's own status: who's on, or else what the main world is doing
 async function updateBotStatus() {
     try {
-        const world = await apiClient.getWorld(MAIN_WORLD);
-        const { players } = world;
-        const state = stateOf(world);
+        const ours = (await refreshWorlds()).filter((world) => !world.external);
+        const online = ours.filter((world) => world.players);
+        const players = online.reduce((total, world) => total + world.players.online, 0);
+        const busy = ours.find((world) => BUSY.includes(world.state) || world.state === 'running');
+        const state = stateOf(busy || ours.find((world) => world.name === MAIN_WORLD) || {});
+
+        let name = state.title;
+        if (online.length === 1) name = `🟢 ${players}/${online[0].players.max} players`;
+        if (online.length > 1) name = `🟢 ${players} players on ${online.length} worlds`;
 
         client.user.setPresence({
-            activities: [{ name: players ? `🟢 ${players.online}/${players.max} players` : state.title, type: 3 }], // Type 3 = Watching
-            status: players ? 'online' : state.color === '#ffaa00' ? 'dnd' : 'idle'
+            activities: [{ name, type: 3 }], // Type 3 = Watching
+            status: online.length ? 'online' : state.color === '#ffaa00' ? 'dnd' : 'idle'
         });
     } catch (error) {
         // API error - keep the last status

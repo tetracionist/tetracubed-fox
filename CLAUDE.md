@@ -4,11 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Discord bot (Node.js, ESM) that fronts the **Tetracubed API** to start/stop a Minecraft server running on AWS (ECS + EC2-style infra; the bot doesn't know about AWS itself, only the API). Players use Discord slash commands; the bot calls the API, which also reports who's playing. The bot never contacts a game server itself.
+Discord bot (Node.js, ESM) that fronts the **Tetracubed API** to start/stop Minecraft worlds running on AWS, several at once if wanted, (ECS + EC2-style infra; the bot doesn't know about AWS itself, only the API). Players use Discord slash commands; the bot calls the API, which also reports who's playing. The bot never contacts a game server itself.
 
 Two source files do everything:
 - `src/index.js` — Discord client, slash command definitions, handlers, presence updater.
-- `src/api-client.js` — `TetracubedAPIClient`: OAuth2 password-grant auth + `startServer` / `pauseServer` / `stopServer` / `getWorld`.
+- `src/api-client.js` — `TetracubedAPIClient`: OAuth2 password-grant auth + `changeWorld` (start, pause, stop) / `getWorld` / `listWorlds`.
 
 There is no build step, no test suite, and no linter configured.
 
@@ -23,9 +23,9 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 ## Architecture notes that aren't obvious from one file
 
-**Status comes from `GET /worlds/<name>`** (`getWorld`). `state` is what AWS is doing and `players` is null until Minecraft answers, so `running` without `players` is shown as "starting". `/status`, `/ping-server` (the same command), `/friend-status` and the presence updater (`updateBotStatus`, every 2 min) all use it. The wording for each state is in `STATES`.
+**Status comes from `GET /worlds/<name>`** (`getWorld`). `state` is what AWS is doing and `players` is null until Minecraft answers, so `running` without `players` is shown as "starting". `/status`, `/ping-server` (the same command), `/friend-status` use it, and the presence updater (`updateBotStatus`, every 2 min) uses `listWorlds` to show players across our worlds. The wording for each state is in `STATES`.
 
-**Server address resolution.** `SERVER_HOSTNAME` (a DDNS name) wins over the API's `address` everywhere the address is shown. The IP is the fallback when DDNS isn't configured. Keep this precedence consistent if adding new commands.
+**Server address resolution.** `SERVER_HOSTNAME` (a DDNS name) wins over the API's `address` for the main world (`addressOf`). Other worlds show the API's address. The IP is the fallback when DDNS isn't configured. Keep this precedence consistent if adding new commands.
 
 **Paused** means the server is off but its storage is kept, so the next start is quicker. The API also pauses empty servers by itself.
 
@@ -33,13 +33,17 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **`/backup`** asks the friend's server to back up now. The API replies as soon as it has asked; the result arrives in its log. **`/backup-every`** sets how often it backs up by itself; the API keeps that setting across deploys.
 
+**`/link-server`** asks the API to add a server hosted elsewhere, and shows the code for its mod. The API does the linking; the bot only relays. The code is that server's secret, so the reply must stay ephemeral and the code must never be logged or posted. **`/unlink-server`** removes one and cancels its code. `/backup` and `/backup-every` take an optional `server`.
+
 **The API's log** is copied to `LOG_CHANNEL_ID`, a private channel, every 15 seconds (`copyLogs`), including servers coming online. It holds internal details, so never post it anywhere public.
 
-**Start/stop are long.** `apiClient.startServer()` / `stopServer()` set `timeout: 1800000` (30 min — real provisioning runs have exceeded 15 min) because AWS provisioning runs synchronously inside the API call. Discord interactions are `deferReply()`'d for the same reason, but the interaction token itself dies 15 minutes after invocation, so completion/error messages must go through `safeReply()` (editReply with a channel-message fallback), and a timed-out start falls back to `waitForServerUp()` polling. Don't shorten these timeouts or bypass `safeReply` for anything that runs long.
+**Several worlds.** `/start`, `/pause`, `/stop` and `/status` take an optional `world`, defaulting to `MAIN_WORLD`. Its suggestions come from `worlds`, a copy of `GET /worlds` refreshed every 2 minutes, because Discord allows only 3 seconds to answer a suggestion. `/status` with no world lists them all.
+
+**Start/stop are long.** `changeWorld()` asks the API, which replies at once and works in the background, then checks `getWorld` every 15 seconds until the world stops being `starting`/`pausing`/`stopping` (up to 45 minutes; the API runs one change at a time, so a second world waits its turn). Discord interactions are `deferReply()`'d, but the interaction token dies 15 minutes after invocation, so the result must go through `safeReply()` (editReply with a channel-message fallback). Don't bypass `safeReply` for anything that runs long. Report where the world ended up, not what was asked for.
 
 **Token caching.** `TetracubedAPIClient` refreshes its OAuth token at 25 minutes (API tokens expire at 30). Every method calls `ensureAuthenticated()` first — don't bypass it.
 
-**Permissions ladder** (`hasPermission` in `index.js`): if `ALLOWED_ROLE_ID` is set, only that role passes; else if `ADMIN_USER_IDS` (comma-separated) is set, only those user IDs pass; else falls back to Discord Administrator permission. Only `/start`, `/pause`, `/stop`, `/backup`, `/backup-every`, and `/set-notification-channel` gate on this — `/status`, `/ping-server`, etc. are open.
+**Permissions ladder** (`hasPermission` in `index.js`): if `ALLOWED_ROLE_ID` is set, only that role passes; else if `ADMIN_USER_IDS` (comma-separated) is set, only those user IDs pass; else falls back to Discord Administrator permission. Only `/start`, `/pause`, `/stop`, `/backup`, `/backup-every`, `/link-server`, `/unlink-server`, and `/set-notification-channel` gate on this — `/status`, `/ping-server`, etc. are open.
 
 **Runtime config persistence.** `/set-notification-channel` writes to `config.json` at the repo root (one level up from `src/`). This file is mutable state at runtime, not source — env `NOTIFICATION_CHANNEL_ID` is just the initial default. The deploy `rsync --delete` does not exclude `config.json`, so a `/set-notification-channel` setting will be wiped on the next deploy unless that's addressed.
 

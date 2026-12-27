@@ -42,29 +42,95 @@ export class TetracubedAPIClient {
         }
     }
 
-    async startServer() {
+    // Start, pause or stop a world. Returns as soon as the API has begun; it can
+    // take 15 minutes to finish, so callers check back with getWorld.
+    async changeWorld(name, action) {
         await this.ensureAuthenticated();
 
         try {
             const response = await axios.post(
-                `${this.baseURL}/tetracubed/start`,
+                `${this.baseURL}/worlds/${encodeURIComponent(name)}/${action}`,
                 {},
                 {
                     headers: {
                         'Authorization': `Bearer ${this.accessToken}`
                     },
-                    timeout: 1800000 // 30 minutes — provisioning has been observed to take 15m+
+                    timeout: 120000 // a shared world's start first checks who has it
                 }
             );
 
             return response.data;
         } catch (error) {
-            console.error('Start server failed:', error.response?.data || error.message);
-            const wrapped = new Error(error.response?.data?.detail || 'Failed to start server');
-            // Provisioning can outlive the 15-minute request timeout while still
-            // succeeding — callers use this flag to fall back to polling.
-            wrapped.isTimeout = error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT';
-            throw wrapped;
+            console.error(`${action} failed:`, error.response?.data || error.message);
+            throw new Error(error.response?.data?.detail || `Failed to ${action} ${name}`);
+        }
+    }
+
+    // Link a server hosted elsewhere. The API creates it and returns the code for its mod.
+    async linkWorld(name) {
+        await this.ensureAuthenticated();
+
+        try {
+            const response = await axios.post(
+                `${this.baseURL}/worlds`,
+                { name },
+                {
+                    headers: {
+                        'Authorization': `Bearer ${this.accessToken}`
+                    },
+                    timeout: 15000
+                }
+            );
+
+            return response.data;
+        } catch (error) {
+            // Never log a successful reply: it holds the code
+            console.error('Linking a server failed:', error.response?.data || error.message);
+            const detail = error.response?.data?.detail;
+            throw new Error((Array.isArray(detail) ? detail[0]?.msg : detail) || 'Failed to link the server');
+        }
+    }
+
+    async unlinkWorld(name) {
+        await this.ensureAuthenticated();
+
+        try {
+            const response = await axios.delete(
+                `${this.baseURL}/worlds/${encodeURIComponent(name)}`,
+                {
+                    headers: {
+                        'Authorization': `Bearer ${this.accessToken}`
+                    },
+                    timeout: 15000
+                }
+            );
+
+            return response.data;
+        } catch (error) {
+            console.error('Unlinking a server failed:', error.response?.data || error.message);
+            throw new Error(error.response?.data?.detail || 'Failed to unlink the server');
+        }
+    }
+
+    // Every world, with its state and who's playing
+    async listWorlds() {
+        await this.ensureAuthenticated();
+
+        try {
+            const response = await axios.get(
+                `${this.baseURL}/worlds`,
+                {
+                    headers: {
+                        'Authorization': `Bearer ${this.accessToken}`
+                    },
+                    timeout: 120000 // the first answer after a restart waits for Pulumi
+                }
+            );
+
+            return response.data;
+        } catch (error) {
+            console.error('List worlds failed:', error.response?.data || error.message);
+            throw new Error(error.response?.data?.detail || 'Failed to check the worlds');
         }
     }
 
@@ -74,7 +140,7 @@ export class TetracubedAPIClient {
 
         try {
             const response = await axios.post(
-                `${this.baseURL}/worlds/${name}/backups`,
+                `${this.baseURL}/worlds/${encodeURIComponent(name)}/backups`,
                 {},
                 {
                     headers: {
@@ -97,7 +163,7 @@ export class TetracubedAPIClient {
 
         try {
             const response = await axios.put(
-                `${this.baseURL}/worlds/${name}/backup-hours`,
+                `${this.baseURL}/worlds/${encodeURIComponent(name)}/backup-hours`,
                 { hours },
                 {
                     headers: {
@@ -114,57 +180,13 @@ export class TetracubedAPIClient {
         }
     }
 
-    async pauseServer() {
-        await this.ensureAuthenticated();
-
-        try {
-            const response = await axios.post(
-                `${this.baseURL}/tetracubed/pause`,
-                {},
-                {
-                    headers: {
-                        'Authorization': `Bearer ${this.accessToken}`
-                    },
-                    timeout: 1800000 // 30 minutes — saving the world can run long
-                }
-            );
-
-            return response.data;
-        } catch (error) {
-            console.error('Pause server failed:', error.response?.data || error.message);
-            throw new Error(error.response?.data?.detail || 'Failed to pause server');
-        }
-    }
-
-    async stopServer() {
-        await this.ensureAuthenticated();
-
-        try {
-            const response = await axios.post(
-                `${this.baseURL}/tetracubed/stop`,
-                {},
-                {
-                    headers: {
-                        'Authorization': `Bearer ${this.accessToken}`
-                    },
-                    timeout: 1800000 // 30 minutes — deprovisioning can also run long
-                }
-            );
-
-            return response.data;
-        } catch (error) {
-            console.error('Stop server failed:', error.response?.data || error.message);
-            throw new Error(error.response?.data?.detail || 'Failed to stop server');
-        }
-    }
-
     // A world's state, address and who's playing
     async getWorld(name) {
         await this.ensureAuthenticated();
 
         try {
             const response = await axios.get(
-                `${this.baseURL}/worlds/${name}`,
+                `${this.baseURL}/worlds/${encodeURIComponent(name)}`,
                 {
                     headers: {
                         'Authorization': `Bearer ${this.accessToken}`
