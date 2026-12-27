@@ -1052,12 +1052,51 @@ async function worldView(name, note) {
             row(
                 // The mod changes the whitelist on the running server
                 button(`dash:wl:${name}`, '👥 Whitelist', ButtonStyle.Secondary, !world.live),
+                // Its mod says what's installed each time the server starts, so this works while it's off
+                button(`dash:mods:${name}`, world.mods ? `🧩 Mods (${world.mods})` : '🧩 Mods', ButtonStyle.Secondary, !world.mods),
                 button(`dash:settings:${name}`, '⚙️ Settings'),
                 button(`dash:pick:${name}`, '🔄 Refresh'),
                 button('dash:home', '⬅️ Back')
             )
         ]
     };
+}
+
+// What a server has installed, as its mod last reported. The names come from that
+// server, so they're escaped. Mods found nowhere else are the ones backups keep.
+async function modsView(name) {
+    const { mods } = await apiClient.listMods(name);
+    const line = (mod) => `**${escapeMarkdown(mod.name)}** ${escapeMarkdown(mod.version)}`;
+    const custom = mods.filter((mod) => mod.source === 'custom');
+    const unknown = mods.filter((mod) => mod.source === 'unknown');
+    const rest = mods.filter((mod) => mod.source !== 'custom' && mod.source !== 'unknown');
+    const embed = new EmbedBuilder()
+        .setColor('#0099ff')
+        .setTitle(`🧩 Mods · ${name}`)
+        .setFooter({ text: `${mods.length} mods, as of the last time this server started` });
+
+    // Discord allows 4096 characters here, so a long list is cut short rather than refused
+    const lines = rest.map(line);
+    let shown = lines.join('\n');
+    if (shown.length > 3500) {
+        const fits = [];
+        for (const text of lines) {
+            if (fits.join('\n').length + text.length > 3400) break;
+            fits.push(text);
+        }
+        shown = `${fits.join('\n')}\n…and ${lines.length - fits.length} more`;
+    }
+    embed.setDescription(shown || 'None that can be downloaded elsewhere.');
+    if (custom.length) {
+        embed.addFields({
+            name: '📦 Found nowhere else',
+            value: `${custom.map(line).join('\n')}`.slice(0, 900) + "\nThese aren't on Modrinth, so this server's backups keep a copy."
+        });
+    }
+    if (unknown.length) {
+        embed.addFields({ name: '❔ Not checked yet', value: `${unknown.length} couldn't be looked up on Modrinth yet. I'll try again within the hour.` });
+    }
+    return { embeds: [embed], components: [row(button(`dash:pick:${name}`, `⬅️ Back to ${name}`))] };
 }
 
 async function whitelistView(name, note) {
@@ -1218,6 +1257,9 @@ async function handleDashboardControl(interaction) {
             break;
         case 'settings':
             await redraw(() => settingsView(name));
+            break;
+        case 'mods':
+            await redraw(() => modsView(name));
             break;
 
         // These answer with a message of their own, as the slash commands do

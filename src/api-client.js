@@ -223,6 +223,11 @@ export class TetracubedAPIClient {
         return this.request('post', `/worlds/${encodeURIComponent(name)}/whitelist`, { action, player }, 'Failed to reach the whitelist');
     }
 
+    // What mods a server had when it last started, and where each can be downloaded
+    async listMods(name) {
+        return this.request('get', `/worlds/${encodeURIComponent(name)}/mods`, undefined, 'Failed to list the mods');
+    }
+
     // Newest first
     async listBackups(name) {
         return this.request('get', `/worlds/${encodeURIComponent(name)}/backups`, undefined, 'Failed to list the backups');
