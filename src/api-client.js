@@ -233,6 +233,44 @@ export class TetracubedAPIClient {
         }
     }
 
+    // Have the mod on a running server change or list its whitelist. Returns what the server said.
+    async whitelist(name, action, player = '') {
+        return this.request('post', `/worlds/${encodeURIComponent(name)}/whitelist`, { action, player }, 'Failed to reach the whitelist');
+    }
+
+    // Newest first
+    async listBackups(name) {
+        return this.request('get', `/worlds/${encodeURIComponent(name)}/backups`, undefined, 'Failed to list the backups');
+    }
+
+    // Restore a backup the next time that server starts. null cancels.
+    async requestRestore(name, backup) {
+        return this.request('put', `/worlds/${encodeURIComponent(name)}/restore`, { backup }, 'Failed to ask for the restore');
+    }
+
+    // One call to the API, with its own explanation if it says no
+    async request(method, path, body, fallback) {
+        await this.ensureAuthenticated();
+
+        try {
+            const response = await axios({
+                method,
+                url: `${this.baseURL}${path}`,
+                data: body,
+                headers: {
+                    'Authorization': `Bearer ${this.accessToken}`
+                },
+                timeout: 120000 // backups wait for AWS keys the first time
+            });
+
+            return response.data;
+        } catch (error) {
+            console.error(`${fallback}:`, error.response?.data || error.message);
+            const detail = error.response?.data?.detail;
+            throw new Error((Array.isArray(detail) ? detail[0]?.msg : detail) || fallback);
+        }
+    }
+
     // A world's state, address and who's playing
     async getWorld(name) {
         await this.ensureAuthenticated();

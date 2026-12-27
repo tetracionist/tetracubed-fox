@@ -236,6 +236,21 @@ const commands = [
         options: [worldOption]
     },
     {
+        name: 'whitelist',
+        description: "Change who can join a server, while it's online",
+        options: [
+            {
+                name: 'action',
+                description: 'What to do',
+                type: 3, // STRING type
+                required: true,
+                choices: ['add', 'remove', 'list', 'on', 'off'].map((action) => ({ name: action, value: action }))
+            },
+            { name: 'player', description: 'Minecraft username, for add and remove', type: 3, required: false, max_length: 16 },
+            worldOption
+        ]
+    },
+    {
         name: 'dashboard',
         description: 'Manage every world, server and setting from one private menu'
     },
@@ -324,7 +339,7 @@ client.on('interactionCreate', async (interaction) => {
         let suggested = worlds.filter((world) => !world.external); // what /start, /pause and /stop can act on
         if (focused.name === 'server') {
             suggested = worlds.filter((world) => world.external && (world.linked || command !== 'unlink-server'));
-        } else if (['status', 'ping-server'].includes(command)) {
+        } else if (['status', 'ping-server', 'whitelist'].includes(command)) {
             suggested = worlds;
         }
         const typed = focused.value.toLowerCase();
@@ -372,6 +387,9 @@ client.on('interactionCreate', async (interaction) => {
                 break;
             case 'dashboard':
                 await handleDashboard(interaction);
+                break;
+            case 'whitelist':
+                await handleWhitelist(interaction);
                 break;
             case 'status':
                 await handleStatus(interaction);
@@ -579,7 +597,11 @@ function codeEmbed(title, code) {
                 name: 'What they do',
                 value: '1. Put the [Tetracubed Core mod](https://github.com/tetracionist/tetracubed-core/releases/latest) for their Minecraft version, and Fabric API, in the `mods` folder\n2. Start the server once, then stop it\n3. Paste the code into `config/tetracubed/config.json` as `"code"`\n4. Start the server again'
             },
-            { name: 'Then', value: 'It appears in `/status` once its mod connects. `/backup-every` sets how often it backs up.' }
+            { name: 'Then', value: 'It appears in `/status` once its mod connects. `/backup-every` sets how often it backs up.' },
+            {
+                name: 'Their choice',
+                value: 'Changing their whitelist or restoring a backup from here only works if they add `"commands": true` or `"restore": true` to `modules` in that file.'
+            }
         );
 }
 
@@ -860,13 +882,34 @@ const row = (...parts) => new ActionRowBuilder().addComponents(...parts);
 const button = (id, label, style = ButtonStyle.Secondary, disabled = false) =>
     new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style).setDisabled(disabled);
 
+// A few words on what a world is doing, for lists
+function shortState(world) {
+    if (world.players) return `${world.players.online}/${world.players.max} playing`;
+    if (world.external) return 'not connected';
+    return {
+        running: 'starting', starting: 'starting', pausing: 'pausing', stopping: 'stopping',
+        paused: 'paused', stopped: 'off', failed: 'last change failed'
+    }[world.state] || "can't check";
+}
+
+const money = (amount) => `$${amount.toFixed(2)}`;
+
 async function homeView(note) {
     const found = await refreshWorlds();
+    const lines = found.slice(0, 25).map((world) =>
+        `${stateIcon(world)} **${world.name}** · ${shortState(world)}${world.external ? ' · hosted elsewhere' : ''}`);
     const embed = new EmbedBuilder()
         .setColor('#0099ff')
-        .setTitle('Tetracubed dashboard')
-        .setDescription(note || 'Choose a world or server to manage it.')
-        .addFields(found.slice(0, 25).map(worldSummary));
+        .setTitle('Tetracubed')
+        .setDescription(`${note ? `${note}\n\n` : ''}${lines.join('\n')}`);
+
+    // What our own worlds have cost so far this month, if the API keeps count
+    const used = found.filter((world) => world.usage);
+    if (used.length) {
+        const hours = used.reduce((total, world) => total + world.usage.hours, 0);
+        const cost = used.reduce((total, world) => total + world.usage.cost, 0);
+        embed.setFooter({ text: `This month: ${hours.toFixed(1)} hours on, about ${money(cost)}` });
+    }
 
     const pick = new StringSelectMenuBuilder()
         .setCustomId('dash:pick')
@@ -874,7 +917,7 @@ async function homeView(note) {
         .addOptions(found.slice(0, 25).map((world) => ({
             label: world.name,
             value: world.name,
-            description: world.external ? 'Hosted elsewhere' : 'On our AWS',
+            description: `${shortState(world)}${world.external ? ', hosted elsewhere' : ''}`,
             emoji: stateIcon(world)
         })));
 
@@ -889,25 +932,37 @@ async function homeView(note) {
 
 async function worldView(name, note) {
     const world = await apiClient.getWorld(name);
-    const { color, title, text } = stateOf(world);
-    const embed = new EmbedBuilder()
-        .setColor(color)
-        .setTitle(`${title}: ${world.name}`)
-        .setDescription(`${note ? `**${note}**\n\n` : ''}${world.players?.motd || (world.external && !world.players ? 'Not connected.' : text)}`);
+    const lines = [];
+    if (note) lines.push(`**${note}**`, '');
+    lines.push(world.players?.motd || (world.external && !world.players ? "Its mod isn't connected." : stateOf(world).text));
 
     const address = addressOf(world);
-    if (address && world.players) embed.addFields({ name: 'Address', value: `\`${address}\``, inline: true });
-    if (world.players) embed.addFields(playerFields(world.players));
-    for (const [key, value] of Object.entries(world.settings || {})) {
-        if (SETTINGS[key]) embed.addFields({ name: SETTINGS[key].label, value: settingValue(key, value), inline: true });
+    if (address && world.players) lines.push(`\`${address}\``);
+    if (world.players?.names.length) lines.push(`Playing: ${world.players.names.map((player) => escapeMarkdown(player)).join(', ')}`.slice(0, 900));
+    if (world.restore) lines.push('', `⏪ Will be restored to \`${world.restore}\` when its server next starts`);
+
+    const embed = new EmbedBuilder()
+        .setColor(stateOf(world).color)
+        .setTitle(`${stateIcon(world)} ${world.name} · ${shortState(world)}`)
+        .setDescription(lines.join('\n'));
+
+    const settings = Object.entries(world.settings || {}).filter(([key]) => SETTINGS[key])
+        .map(([key, value]) => `${SETTINGS[key].label}: **${settingValue(key, value)}**`);
+    if (settings.length) embed.addFields({ name: 'Settings', value: settings.join('\n') });
+    if (world.usage) {
+        embed.addFields({
+            name: 'This month',
+            value: `${world.usage.hours.toFixed(1)} hours on, about ${money(world.usage.cost)} (${money(world.usage.an_hour)} an hour while on)`
+        });
     }
 
     const busy = BUSY.includes(world.state);
     const actions = world.external
         ? [
             // A backup is the mod's job, so it has to be connected
-            button(`dash:backup:${name}`, '💾 Back up now', ButtonStyle.Primary, !world.live),
-            button(`dash:code:${name}`, '🔑 Get its code')
+            button(`dash:backup:${name}`, '💾 Back up', ButtonStyle.Primary, !world.live),
+            button(`dash:restore:${name}`, '⏪ Restore'),
+            button(`dash:code:${name}`, '🔑 Code')
         ]
         : [
             button(`dash:start:${name}`, '▶️ Start', ButtonStyle.Success, busy || world.state === 'running'),
@@ -920,9 +975,57 @@ async function worldView(name, note) {
         embeds: [embed],
         components: [
             row(...actions),
-            row(button(`dash:settings:${name}`, '⚙️ Settings'), button(`dash:pick:${name}`, '🔄 Refresh'), button('dash:home', '⬅️ All worlds'))
+            row(
+                // The mod changes the whitelist on the running server
+                button(`dash:wl:${name}`, '👥 Whitelist', ButtonStyle.Secondary, !world.live),
+                button(`dash:settings:${name}`, '⚙️ Settings'),
+                button(`dash:pick:${name}`, '🔄 Refresh'),
+                button('dash:home', '⬅️ Back')
+            )
         ]
     };
+}
+
+async function whitelistView(name, note) {
+    // Without a note, ask the server who's on the list. After a change, show what it said.
+    const said = note || (await apiClient.whitelist(name, 'list')).message;
+    return {
+        embeds: [new EmbedBuilder().setColor('#0099ff').setTitle(`👥 Whitelist · ${name}`).setDescription(escapeMarkdown(said).slice(0, 4000))],
+        components: [
+            row(
+                button(`dash:wlask:${name}:add`, '➕ Add a player', ButtonStyle.Success),
+                button(`dash:wlask:${name}:remove`, '➖ Remove a player', ButtonStyle.Danger),
+                button(`dash:wldo:${name}:on`, 'Turn on'),
+                button(`dash:wldo:${name}:off`, 'Turn off')
+            ),
+            row(button(`dash:wl:${name}`, '🔄 Show the list'), button(`dash:pick:${name}`, `⬅️ Back to ${name}`))
+        ]
+    };
+}
+
+const backupLabel = (backup) => `${backup.kind} · ${new Date(backup.time).toUTCString().slice(5, 22)} UTC`;
+
+async function restoreView(name) {
+    const [world, backups] = await Promise.all([apiClient.getWorld(name), apiClient.listBackups(name)]);
+    const embed = new EmbedBuilder()
+        .setColor('#0099ff')
+        .setTitle(`⏪ Restore · ${name}`)
+        .setDescription(backups.length
+            ? "Choose a backup. It's put in place the next time that server starts, and the world it replaces is kept beside it."
+            : "This server hasn't made a backup yet.");
+    if (world.restore) embed.addFields({ name: 'Waiting to be restored', value: `\`${world.restore}\`` });
+
+    const components = [];
+    if (backups.length) {
+        components.push(row(new StringSelectMenuBuilder()
+            .setCustomId(`dash:restorepick:${name}`)
+            .setPlaceholder('Choose a backup')
+            .addOptions(backups.slice(0, 25).map((backup) => ({ label: backupLabel(backup), value: backup.name })))));
+    }
+    const buttons = [button(`dash:pick:${name}`, `⬅️ Back to ${name}`)];
+    if (world.restore) buttons.unshift(button(`dash:restoreno:${name}`, 'Cancel the restore', ButtonStyle.Danger));
+    components.push(row(...buttons));
+    return { embeds: [embed], components };
 }
 
 async function settingsView(name) {
@@ -983,6 +1086,25 @@ function ask(id, title, label, placeholder) {
     ));
 }
 
+async function handleWhitelist(interaction) {
+    if (!hasPermission(interaction)) {
+        await interaction.reply({
+            content: 'You do not have permission to use this command.',
+            ephemeral: true
+        });
+        return;
+    }
+
+    await interaction.deferReply();
+
+    const name = interaction.options.getString('world') || MAIN_WORLD;
+    const { message } = await apiClient.whitelist(
+        name, interaction.options.getString('action'), interaction.options.getString('player') || ''
+    );
+
+    await interaction.editReply({ content: `👥 **${name}**: ${escapeMarkdown(message).slice(0, 1800)}` });
+}
+
 async function handleDashboard(interaction) {
     if (!hasPermission(interaction)) {
         await interaction.reply({
@@ -1035,6 +1157,52 @@ async function handleDashboardControl(interaction) {
             break;
         case 'code':
             await handleServerCode(interaction, name);
+            break;
+
+        case 'wl':
+            await redraw(() => whitelistView(name));
+            break;
+        case 'wlask':
+            await interaction.showModal(ask(
+                `dash:wldo:${name}:${key}`, key === 'add' ? 'Add to the whitelist' : 'Remove from the whitelist',
+                'Minecraft username', 'Letters, numbers and underscores'
+            ));
+            break;
+        case 'wldo': {
+            // From the form for add and remove, or straight from the on and off buttons
+            const player = interaction.isModalSubmit() ? interaction.fields.getTextInputValue('value').trim() : '';
+            await interaction.deferUpdate();
+            const { message } = await apiClient.whitelist(name, key, player);
+            await interaction.editReply(await whitelistView(name, message));
+            break;
+        }
+
+        case 'restore':
+            await redraw(() => restoreView(name));
+            break;
+        case 'restorepick': {
+            const backup = interaction.values[0];
+            await interaction.update({
+                embeds: [new EmbedBuilder()
+                    .setColor('#ff6600')
+                    .setTitle(`Restore ${name}?`)
+                    .setDescription(`To \`${backup}\`. It happens the next time that server starts. The world it replaces is kept beside it, not deleted.`)],
+                components: [row(
+                    button(`dash:restoreyes:${name}:${backup}`, 'Yes, restore it', ButtonStyle.Danger),
+                    button(`dash:restore:${name}`, 'Cancel')
+                )]
+            });
+            break;
+        }
+        case 'restoreyes':
+            await interaction.deferUpdate();
+            await apiClient.requestRestore(name, key);
+            await interaction.editReply(await worldView(name, 'Restore requested'));
+            break;
+        case 'restoreno':
+            await interaction.deferUpdate();
+            await apiClient.requestRestore(name, null);
+            await interaction.editReply(await worldView(name, 'The restore is cancelled'));
             break;
 
         case 'unlink':

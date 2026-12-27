@@ -39,6 +39,12 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **`/dashboard`** is a private admin menu: one ephemeral message that redraws itself as its buttons, menus and pop-up forms are used. Each control's `customId` is `dash:<action>:<world>:<setting>`, routed by `handleDashboardControl`. Its actions call the same handlers as the slash commands (which take the world as an optional last argument for this), so keep the two behaving alike. Redraws `deferUpdate()` first, because asking the API can exceed Discord's 3 seconds, but a pop-up form must be the first response, so nothing may be awaited before `showModal`. World settings and their limits come from the API (`world.settings`, `PUT /worlds/<name>/settings`); `SETTINGS` only holds their wording. Gated by `hasPermission`, like every control on it.
 
+**`/whitelist`** has the mod on a running server add, remove or list players, or turn the whitelist on or off. The reply is whatever the server said. It only works while that server is online with its mod connected. On a server hosted elsewhere, its owner must also have switched it on in the mod's settings, and the same goes for restoring; the API explains when they haven't.
+
+**Restoring a backup** is asked for from the dashboard. It happens the next time that server starts, because a world can't be swapped while it's open, and the world it replaces is kept beside it.
+
+**Cost.** The API adds up how long each of our worlds has been on this month and estimates the cost (`world.usage`). The dashboard shows it. It's an estimate of the server alone, not storage.
+
 **Several worlds.** `/start`, `/pause`, `/stop` and `/status` take an optional `world`, defaulting to `MAIN_WORLD`. Its suggestions come from `worlds`, a copy of `GET /worlds` refreshed every 2 minutes, because Discord allows only 3 seconds to answer a suggestion. `/status` with no world lists them all.
 
 **Start/stop are long.** `changeWorld()` asks the API, which replies at once and works in the background, then checks `getWorld` every 15 seconds until the world stops being `starting`/`pausing`/`stopping` (up to 45 minutes; the API runs one change at a time, so a second world waits its turn). Discord interactions are `deferReply()`'d, but the interaction token dies 15 minutes after invocation, so the result must go through `safeReply()` (editReply with a channel-message fallback). Don't bypass `safeReply` for anything that runs long. Report where the world ended up, not what was asked for.
@@ -47,7 +53,7 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **Token caching.** `TetracubedAPIClient` refreshes its OAuth token at 25 minutes (API tokens expire at 30). Every method calls `ensureAuthenticated()` first — don't bypass it.
 
-**Permissions ladder** (`hasPermission` in `index.js`): if `ALLOWED_ROLE_ID` is set, only that role passes; else if `ADMIN_USER_IDS` (comma-separated) is set, only those user IDs pass; else falls back to Discord Administrator permission. Only `/start`, `/pause`, `/stop`, `/backup`, `/backup-every`, `/link-server`, `/server-code`, `/unlink-server`, and `/set-notification-channel` gate on this — `/status`, `/ping-server`, etc. are open.
+**Permissions ladder** (`hasPermission` in `index.js`): if `ALLOWED_ROLE_ID` is set, only that role passes; else if `ADMIN_USER_IDS` (comma-separated) is set, only those user IDs pass; else falls back to Discord Administrator permission. Only `/start`, `/pause`, `/stop`, `/backup`, `/backup-every`, `/link-server`, `/server-code`, `/unlink-server`, `/whitelist`, `/dashboard`, and `/set-notification-channel` gate on this — `/status`, `/ping-server`, etc. are open.
 
 **Runtime config persistence.** The channels she posts to (`notificationChannelId`, `logChannelId`) live in `config.json` at the repo root (one level up from `src/`), set from `/dashboard` or `/set-notification-channel`. It's mutable state at runtime, not source: the env vars `NOTIFICATION_CHANNEL_ID` and `LOG_CHANNEL_ID` are only the starting values. The deploy's rsync excludes it, so deploys leave it alone.
 
