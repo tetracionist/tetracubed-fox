@@ -138,6 +138,13 @@ const worldOption = {
     autocomplete: true
 };
 
+// Sizes a world on AWS can be. The API holds the real numbers; these describe them.
+const SIZES = {
+    small: '1 CPU, 4 GB, about $0.06 an hour',
+    medium: '2 CPUs, 8 GB, about $0.11 an hour',
+    large: '4 CPUs, 16 GB, about $0.22 an hour'
+};
+
 // A server hosted elsewhere, for the commands that only apply to those
 const serverOption = {
     name: 'server',
@@ -193,8 +200,8 @@ const commands = [
         options: [serverOption]
     },
     {
-        name: 'link-server',
-        description: 'Link a Minecraft server hosted elsewhere, and get the code for its mod',
+        name: 'add-world',
+        description: 'Add a world on our AWS, or link a server hosted elsewhere',
         options: [
             {
                 name: 'name',
@@ -202,7 +209,25 @@ const commands = [
                 type: 3, // STRING type
                 required: true,
                 max_length: 20
-            }
+            },
+            {
+                name: 'where',
+                description: 'Where it runs',
+                type: 3,
+                required: true,
+                choices: [
+                    { name: 'On our AWS (costs money while it is on)', value: 'aws' },
+                    { name: 'Self-hosted (someone else runs the server)', value: 'self' }
+                ]
+            },
+            {
+                name: 'size',
+                description: 'For AWS: how big a server. Medium if left empty',
+                type: 3,
+                required: false,
+                choices: Object.entries(SIZES).map(([value, about]) => ({ name: `${value}: ${about}`, value }))
+            },
+            { name: 'version', description: 'For AWS: Minecraft version, such as 26.2. The usual one if left empty', type: 3, required: false, max_length: 20 }
         ]
     },
     {
@@ -211,9 +236,9 @@ const commands = [
         options: [serverOption]
     },
     {
-        name: 'unlink-server',
-        description: 'Remove a linked server and cancel its code',
-        options: [{ ...serverOption, description: 'Which server', required: true }]
+        name: 'remove-world',
+        description: 'Remove a world or server that was added from Discord',
+        options: [{ ...worldOption, description: 'Which one', required: true }]
     },
     {
         name: 'backup-every',
@@ -338,7 +363,9 @@ client.on('interactionCreate', async (interaction) => {
         const command = interaction.commandName;
         let suggested = worlds.filter((world) => !world.external); // what /start, /pause and /stop can act on
         if (focused.name === 'server') {
-            suggested = worlds.filter((world) => world.external && (world.linked || command !== 'unlink-server'));
+            suggested = worlds.filter((world) => world.external);
+        } else if (command === 'remove-world') {
+            suggested = worlds.filter((world) => world.linked); // only what was added from here
         } else if (['status', 'ping-server', 'whitelist'].includes(command)) {
             suggested = worlds;
         }
@@ -376,11 +403,11 @@ client.on('interactionCreate', async (interaction) => {
             case 'backup-every':
                 await handleBackupEvery(interaction);
                 break;
-            case 'link-server':
-                await handleLinkServer(interaction);
+            case 'add-world':
+                await handleAddWorld(interaction);
                 break;
-            case 'unlink-server':
-                await handleUnlinkServer(interaction);
+            case 'remove-world':
+                await handleRemoveWorld(interaction);
                 break;
             case 'server-code':
                 await handleServerCode(interaction);
@@ -552,7 +579,9 @@ async function handleBackupEvery(interaction) {
 
 // The API creates the server and its code. This only passes the request on and
 // shows the answer, to the person who asked and nobody else: the code is a secret.
-async function handleLinkServer(interaction, chosen) {
+// The API creates the world. This only passes the request on and shows the answer.
+// `chosen` is { name, where, size } when it comes from the dashboard.
+async function handleAddWorld(interaction, chosen) {
     if (!hasPermission(interaction)) {
         await interaction.reply({
             content: 'You do not have permission to use this command.',
@@ -561,12 +590,34 @@ async function handleLinkServer(interaction, chosen) {
         return;
     }
 
-    await interaction.deferReply({ ephemeral: true });
+    const name = chosen?.name || interaction.options.getString('name');
+    const where = chosen?.where || interaction.options.getString('where');
 
-    const { name, code } = await apiClient.linkWorld(chosen || interaction.options.getString('name'));
+    if (where === 'self') {
+        // A code comes back, which is that server's secret: only the person who asked sees it
+        await interaction.deferReply({ ephemeral: true });
+        const added = await apiClient.addWorld(name);
+        refreshWorlds().catch(() => {});
+        await interaction.editReply({ embeds: [codeEmbed(`🔗 Linked: ${added.name}`, added.code)] });
+        return;
+    }
+
+    await interaction.deferReply();
+    const size = chosen?.size || interaction.options?.getString('size') || 'medium';
+    const added = await apiClient.addWorld(name, { hosted: true, size, minecraft_version: interaction.options?.getString('version') || null });
     refreshWorlds().catch(() => {});
 
-    await interaction.editReply({ embeds: [codeEmbed(`🔗 Linked: ${name}`, code)] });
+    await interaction.editReply({
+        embeds: [new EmbedBuilder()
+            .setColor('#00ff00')
+            .setTitle(`➕ Added: ${added.name}`)
+            .setDescription(`A new world on our AWS. It's off until someone starts it with \`/start world:${added.name}\`.`)
+            .addFields(
+                { name: 'Size', value: `${size}: ${SIZES[size]}`, inline: true },
+                { name: 'Cost', value: `About ${money(added.an_hour)} an hour while it's on`, inline: true },
+                { name: 'Added By', value: `<@${interaction.user.id}>`, inline: true }
+            )]
+    });
 }
 
 // The code for a server the API already knows, such as one from its worlds.json
@@ -605,7 +656,7 @@ function codeEmbed(title, code) {
         );
 }
 
-async function handleUnlinkServer(interaction) {
+async function handleRemoveWorld(interaction) {
     if (!hasPermission(interaction)) {
         await interaction.reply({
             content: 'You do not have permission to use this command.',
@@ -616,12 +667,13 @@ async function handleUnlinkServer(interaction) {
 
     await interaction.deferReply();
 
-    const server = interaction.options.getString('server');
-    await apiClient.unlinkWorld(server);
+    // The API refuses one on AWS that isn't fully stopped, and anything that wasn't added from here
+    const name = interaction.options.getString('world');
+    await apiClient.removeWorld(name);
     refreshWorlds().catch(() => {});
 
     await interaction.editReply({
-        content: `🔗 **${server}** is unlinked, and its code no longer works. Any backups it made are kept.`
+        content: `🗑️ **${name}** is removed. What it saved to S3 is kept, so adding the same name again brings it back.`
     });
 }
 
@@ -933,7 +985,7 @@ async function homeView(note) {
         embeds: [embed],
         components: [
             row(pick),
-            row(button('dash:home', '🔄 Refresh'), button('dash:link', '🔗 Link a server'), button('dash:bot', '⚙️ Bot settings'))
+            row(button('dash:home', '🔄 Refresh'), button('dash:add', '➕ Add a world'), button('dash:bot', '⚙️ Bot settings'))
         ]
     };
 }
@@ -987,7 +1039,10 @@ async function worldView(name, note) {
             button(`dash:pause:${name}`, '⏸️ Pause', ButtonStyle.Primary, world.state !== 'running'),
             button(`dash:stop:${name}`, '⏹️ Stop', ButtonStyle.Danger, busy || world.state === 'stopped')
         ];
-    if (world.linked) actions.push(button(`dash:unlink:${name}`, '🔗 Unlink', ButtonStyle.Danger));
+    // Only what was added from here can be removed, and one on AWS only once it's fully off
+    if (world.linked) {
+        actions.push(button(`dash:remove:${name}`, '🗑️ Remove', ButtonStyle.Danger, !world.external && world.state !== 'stopped'));
+    }
 
     return {
         embeds: [embed],
@@ -1223,19 +1278,23 @@ async function handleDashboardControl(interaction) {
             await interaction.editReply(await worldView(name, 'The restore is cancelled'));
             break;
 
-        case 'unlink':
+        case 'remove': {
+            const hosted = worlds.find((world) => world.name === name)?.external === false;
             await interaction.update({
                 embeds: [new EmbedBuilder()
                     .setColor('#ff0000')
-                    .setTitle(`Unlink ${name}?`)
-                    .setDescription('Its code stops working at once, so its mod can no longer connect. Its backups are kept.')],
-                components: [row(button(`dash:unlinked:${name}`, 'Yes, unlink it', ButtonStyle.Danger), button(`dash:pick:${name}`, 'Cancel'))]
+                    .setTitle(`Remove ${name}?`)
+                    .setDescription(hosted
+                        ? "It's taken off the list. Its saved world stays in S3, so adding a world with the same name brings it back."
+                        : 'Its code stops working at once, so its mod can no longer connect. Its backups are kept.')],
+                components: [row(button(`dash:removed:${name}`, 'Yes, remove it', ButtonStyle.Danger), button(`dash:pick:${name}`, 'Cancel'))]
             });
             break;
-        case 'unlinked':
+        }
+        case 'removed':
             await interaction.deferUpdate();
-            await apiClient.unlinkWorld(name);
-            await interaction.editReply(await homeView(`**${name}** is unlinked, and its code no longer works.`));
+            await apiClient.removeWorld(name);
+            await interaction.editReply(await homeView(`**${name}** is removed.`));
             break;
 
         case 'setting': {
@@ -1256,11 +1315,37 @@ async function handleDashboardControl(interaction) {
             break;
         }
 
-        case 'link':
-            await interaction.showModal(ask('dash:linked', 'Link a server', 'A short name for it', 'lowercase letters, numbers and dashes'));
+        case 'add':
+            await interaction.update({
+                embeds: [new EmbedBuilder()
+                    .setColor('#0099ff')
+                    .setTitle('➕ Add a world')
+                    .setDescription('Where will it run?')
+                    .addFields(
+                        {
+                            name: 'On our AWS',
+                            value: `We host it, and it costs money while it's on.\n${Object.entries(SIZES).map(([size, about]) => `**${size}**: ${about}`).join('\n')}`
+                        },
+                        { name: 'Self-hosted', value: 'Someone else runs the server, and links it with a code you send them. Free for us.' }
+                    )],
+                components: [
+                    row(
+                        ...Object.keys(SIZES).map((size) => button(`dash:addask:aws:${size}`, `AWS · ${size}`, ButtonStyle.Primary)),
+                        button('dash:addask:self', 'Self-hosted', ButtonStyle.Success)
+                    ),
+                    row(button('dash:home', '⬅️ Back'))
+                ]
+            });
             break;
-        case 'linked':
-            await handleLinkServer(interaction, interaction.fields.getTextInputValue('value').trim());
+        case 'addask':
+            // `name` here is where it runs, and `key` its size
+            await interaction.showModal(ask(
+                `dash:added:${name}:${key || ''}`, name === 'aws' ? `New world on AWS (${key})` : 'Link a self-hosted server',
+                'A short name for it', 'lowercase letters, numbers and dashes'
+            ));
+            break;
+        case 'added':
+            await handleAddWorld(interaction, { name: interaction.fields.getTextInputValue('value').trim(), where: name, size: key });
             break;
 
         case 'bot':
