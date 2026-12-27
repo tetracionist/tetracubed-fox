@@ -41,6 +41,8 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **Start/stop are long.** `changeWorld()` asks the API, which replies at once and works in the background, then checks `getWorld` every 15 seconds until the world stops being `starting`/`pausing`/`stopping` (up to 45 minutes; the API runs one change at a time, so a second world waits its turn). Discord interactions are `deferReply()`'d, but the interaction token dies 15 minutes after invocation, so the result must go through `safeReply()` (editReply with a channel-message fallback). Don't bypass `safeReply` for anything that runs long. Report where the world ended up, not what was asked for.
 
+**Can she use the API?** `apiHealth()` answers in words. It's logged once at startup (`Tetracubed API: connected...` or `TETRACUBED API PROBLEM: ...`, which the deploy log shows), shown by `/ping`, and when the status check fails her Discord status becomes "Can't reach the API". Login failures name the setting that's wrong.
+
 **Token caching.** `TetracubedAPIClient` refreshes its OAuth token at 25 minutes (API tokens expire at 30). Every method calls `ensureAuthenticated()` first — don't bypass it.
 
 **Permissions ladder** (`hasPermission` in `index.js`): if `ALLOWED_ROLE_ID` is set, only that role passes; else if `ADMIN_USER_IDS` (comma-separated) is set, only those user IDs pass; else falls back to Discord Administrator permission. Only `/start`, `/pause`, `/stop`, `/backup`, `/backup-every`, `/link-server`, `/unlink-server`, and `/set-notification-channel` gate on this — `/status`, `/ping-server`, etc. are open.
@@ -51,7 +53,7 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 ## Deployment
 
-Pushes to `main` trigger `.github/workflows/deploy.yml`, which rsyncs the repo over SSH (as `SSH_USER` into `REMOTE_DIR`), writes `.env` from GitHub secrets, runs `npm install --omit=dev`, refreshes the systemd unit if it changed, and restarts the service. The job then tails the last 6 minutes of logs so startup errors show up in the Actions log.
+Pushes to `main` trigger `.github/workflows/deploy.yml`, which rsyncs the repo over SSH (as `SSH_USER` into `REMOTE_DIR`), writes `.env` from GitHub secrets, runs `npm install --omit=dev`, refreshes the systemd unit if it changed, and restarts the service. The job then waits 20 seconds and shows the last 2 minutes of logs, so the bot's first lines (logging in to Discord and the API) are in the Actions log, and fails if the service isn't running.
 
 **Two deploy targets, two setups — the workflow is now no-sudo (`systemctl --user`).**
 

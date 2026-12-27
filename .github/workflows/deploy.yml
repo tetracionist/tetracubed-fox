@@ -88,5 +88,11 @@ jobs:
           echo "$SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
-          ssh -i ~/.ssh/deploy_key "$SSH_USER@$SSH_HOST" \
-            "XDG_RUNTIME_DIR=/run/user/\$(id -u) journalctl --user -u tetracubed-fox --since '6 minutes ago' --no-pager"
+          # Give the bot time to log in to Discord and the API, so those lines are shown.
+          sleep 20
+          # Fails the deploy if the bot isn't running, such as when it crashes on startup.
+          ssh -i ~/.ssh/deploy_key "$SSH_USER@$SSH_HOST" "
+            export XDG_RUNTIME_DIR=/run/user/\$(id -u)
+            journalctl --user -u tetracubed-fox --since '2 minutes ago' --no-pager
+            systemctl --user is-active tetracubed-fox
+          "
