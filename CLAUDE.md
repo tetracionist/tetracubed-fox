@@ -33,7 +33,7 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **`/backup`** asks the friend's server to back up now. The API replies as soon as it has asked; the result arrives in its log. **`/backup-every`** sets how often it backs up by itself; the API keeps that setting across deploys.
 
-**`/add-world`** asks the API to add a world: one on our AWS (with a size), or a self-hosted server, for which it shows the code for that server's mod. The API creates it; the bot only relays. The code is that server's secret, so the reply must stay ephemeral and the code must never be logged or posted. **`/server-code`** shows the code for a server that already exists, under the same rules. **`/remove-world`** removes one that was added from Discord; the API refuses one on AWS that isn't fully stopped, and keeps what it saved. `/backup` and `/backup-every` take an optional `server`.
+**`/add-world`** asks the API to add a world: one on our AWS (with a size), or a self-hosted server, for which it shows the code for that server's mod. The API creates it; the bot only relays. The code is that server's secret, so the reply must stay ephemeral and the code must never be logged or posted. **`/server-code`** shows the code for a server that already exists, under the same rules. **`/remove-world`** takes any world but the main one off the list; the API refuses one on AWS that isn't fully stopped, and keeps what it saved, so adding the same name again brings it back. `/backup` and `/backup-every` take an optional `server`.
 
 **The API's log** is copied to the log channel (`config.logChannelId`), which should be private, every 15 seconds (`copyLogs`), including servers coming online. It holds internal details, so never post it anywhere public.
 
