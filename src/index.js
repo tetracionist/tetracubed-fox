@@ -597,7 +597,11 @@ function codeEmbed(title, code) {
                 name: 'What they do',
                 value: '1. Put the [Tetracubed Core mod](https://github.com/tetracionist/tetracubed-core/releases/latest) for their Minecraft version, and Fabric API, in the `mods` folder\n2. Start the server once, then stop it\n3. Paste the code into `config/tetracubed/config.json` as `"code"`\n4. Start the server again'
             },
-            { name: 'Then', value: 'It appears in `/status` once its mod connects. `/backup-every` sets how often it backs up.' }
+            { name: 'Then', value: 'It appears in `/status` once its mod connects. `/backup-every` sets how often it backs up.' },
+            {
+                name: 'Their choice',
+                value: 'Changing their whitelist or restoring a backup from here only works if they add `"commands": true` or `"restore": true` to `modules` in that file.'
+            }
         );
 }
 

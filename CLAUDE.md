@@ -39,7 +39,7 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **`/dashboard`** is a private admin menu: one ephemeral message that redraws itself as its buttons, menus and pop-up forms are used. Each control's `customId` is `dash:<action>:<world>:<setting>`, routed by `handleDashboardControl`. Its actions call the same handlers as the slash commands (which take the world as an optional last argument for this), so keep the two behaving alike. Redraws `deferUpdate()` first, because asking the API can exceed Discord's 3 seconds, but a pop-up form must be the first response, so nothing may be awaited before `showModal`. World settings and their limits come from the API (`world.settings`, `PUT /worlds/<name>/settings`); `SETTINGS` only holds their wording. Gated by `hasPermission`, like every control on it.
 
-**`/whitelist`** has the mod on a running server add, remove or list players, or turn the whitelist on or off. The reply is whatever the server said. It only works while that server is online with its mod connected.
+**`/whitelist`** has the mod on a running server add, remove or list players, or turn the whitelist on or off. The reply is whatever the server said. It only works while that server is online with its mod connected. On a server hosted elsewhere, its owner must also have switched it on in the mod's settings, and the same goes for restoring; the API explains when they haven't.
 
 **Restoring a backup** is asked for from the dashboard. It happens the next time that server starts, because a world can't be swapped while it's open, and the world it replaces is kept beside it.
 
