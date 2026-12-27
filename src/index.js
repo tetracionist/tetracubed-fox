@@ -227,7 +227,8 @@ const commands = [
                 required: false,
                 choices: Object.entries(SIZES).map(([value, about]) => ({ name: `${value}: ${about}`, value }))
             },
-            { name: 'version', description: 'For AWS: Minecraft version, such as 26.2. The usual one if left empty', type: 3, required: false, max_length: 20 }
+            { name: 'version', description: 'For AWS: Minecraft version, such as 26.2. The usual one if left empty', type: 3, required: false, max_length: 20 },
+            { name: 'runs', description: "For AWS: a self-hosted server whose world this runs while that server is off", type: 3, required: false, max_length: 20 }
         ]
     },
     {
@@ -270,6 +271,21 @@ const commands = [
                 type: 3, // STRING type
                 required: true,
                 choices: ['add', 'remove', 'list', 'on', 'off'].map((action) => ({ name: action, value: action }))
+            },
+            { name: 'player', description: 'Minecraft username, for add and remove', type: 3, required: false, max_length: 16 },
+            worldOption
+        ]
+    },
+    {
+        name: 'ops',
+        description: "Change who is an operator on a server, while it's online",
+        options: [
+            {
+                name: 'action',
+                description: 'What to do',
+                type: 3, // STRING type
+                required: true,
+                choices: ['add', 'remove', 'list'].map((action) => ({ name: action, value: action }))
             },
             { name: 'player', description: 'Minecraft username, for add and remove', type: 3, required: false, max_length: 16 },
             worldOption
@@ -417,6 +433,9 @@ client.on('interactionCreate', async (interaction) => {
                 break;
             case 'whitelist':
                 await handleWhitelist(interaction);
+                break;
+            case 'ops':
+                await handleOps(interaction);
                 break;
             case 'status':
                 await handleStatus(interaction);
@@ -604,14 +623,18 @@ async function handleAddWorld(interaction, chosen) {
 
     await interaction.deferReply();
     const size = chosen?.size || interaction.options?.getString('size') || 'medium';
-    const added = await apiClient.addWorld(name, { hosted: true, size, minecraft_version: interaction.options?.getString('version') || null });
+    // Optionally a self-hosted server whose world this runs while that server is off
+    const shares = chosen?.shares || interaction.options?.getString('runs') || null;
+    const added = await apiClient.addWorld(name, { hosted: true, size, minecraft_version: interaction.options?.getString('version') || null, shares });
     refreshWorlds().catch(() => {});
 
     await interaction.editReply({
         embeds: [new EmbedBuilder()
             .setColor('#00ff00')
             .setTitle(`➕ Added: ${added.name}`)
-            .setDescription(`A new world on our AWS. It's off until someone starts it with \`/start world:${added.name}\`.`)
+            .setDescription(shares
+                ? `A world on our AWS that runs **${shares}**'s world while that server is off. Once its owner has switched on \`sharing\` in the mod and stopped the server, start it with \`/start world:${added.name}\`.`
+                : `A new world on our AWS. It's off until someone starts it with \`/start world:${added.name}\`.`)
             .addFields(
                 { name: 'Size', value: `${size}: ${SIZES[size]}`, inline: true },
                 { name: 'Cost', value: `About ${money(added.an_hour)} an hour while it's on`, inline: true },
@@ -930,6 +953,9 @@ const SETTINGS = {
 
 const settingValue = (key, value) => (value ? `${value} ${value === 1 ? SETTINGS[key].unit.slice(0, -1) : SETTINGS[key].unit}` : SETTINGS[key].off);
 
+// What a self-hosted world's twin on our AWS is called. Names are 20 characters at most.
+const twinName = (name) => `${name.slice(0, 16)}-ecs`;
+
 const row = (...parts) => new ActionRowBuilder().addComponents(...parts);
 const button = (id, label, style = ButtonStyle.Secondary, disabled = false) =>
     new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style).setDisabled(disabled);
@@ -1009,6 +1035,8 @@ async function worldView(name, note) {
     const address = addressOf(world);
     if (address && world.players) lines.push(`\`${address}\``);
     if (world.players?.names.length) lines.push(`Playing: ${world.players.names.map((player) => escapeMarkdown(player)).join(', ')}`.slice(0, 900));
+    if (world.shares) lines.push('', `☁️ Runs **${world.shares}**'s world while that server is off. Sharing must be switched on in that server's mod.`);
+    if (world.shared_by) lines.push('', `☁️ Can run on our AWS as **${world.shared_by}** while this server is off`);
     if (world.restore) lines.push('', `⏪ Will be restored to \`${world.restore}\` when its server next starts`);
 
     const embed = new EmbedBuilder()
@@ -1039,6 +1067,11 @@ async function worldView(name, note) {
             button(`dash:pause:${name}`, '⏸️ Pause', ButtonStyle.Primary, world.state !== 'running'),
             button(`dash:stop:${name}`, '⏹️ Stop', ButtonStyle.Danger, busy || world.state === 'stopped')
         ];
+    // A self-hosted world can be given a twin on our AWS, which runs it while the server is off.
+    // `shared_by` is null when it has none, and missing from an older API.
+    if (world.external && world.shared_by === null) {
+        actions.push(button(`dash:host:${name}`, '☁️ Host on AWS'));
+    }
     // Any world but the main one can be removed, and one on AWS only once it's fully off.
     // An older API only allows it for worlds that were added from here.
     if (world.removable ?? world.linked) {
@@ -1111,7 +1144,27 @@ async function whitelistView(name, note) {
                 button(`dash:wldo:${name}:on`, 'Turn on'),
                 button(`dash:wldo:${name}:off`, 'Turn off')
             ),
-            row(button(`dash:wl:${name}`, '🔄 Show the list'), button(`dash:pick:${name}`, `⬅️ Back to ${name}`))
+            row(button(`dash:wl:${name}`, '🔄 Show the list'), button(`dash:ops:${name}`, '👑 Operators'), button(`dash:pick:${name}`, `⬅️ Back to ${name}`))
+        ]
+    };
+}
+
+// Who can run every command on that server. Kept apart from the whitelist, and the
+// server's owner has to allow it separately.
+async function opsView(name, note) {
+    const said = note || (await apiClient.ops(name, 'list')).message;
+    return {
+        embeds: [new EmbedBuilder()
+            .setColor('#0099ff')
+            .setTitle(`👑 Operators · ${name}`)
+            .setDescription(escapeMarkdown(said).slice(0, 4000))
+            .setFooter({ text: 'An operator can run every command on this server' })],
+        components: [
+            row(
+                button(`dash:opask:${name}:add`, '➕ Make an operator', ButtonStyle.Success),
+                button(`dash:opask:${name}:remove`, '➖ Remove an operator', ButtonStyle.Danger)
+            ),
+            row(button(`dash:ops:${name}`, '🔄 Show the list'), button(`dash:wl:${name}`, '👥 Whitelist'), button(`dash:pick:${name}`, `⬅️ Back to ${name}`))
         ]
     };
 }
@@ -1218,6 +1271,26 @@ async function handleWhitelist(interaction) {
     await interaction.editReply({ content: `👥 **${name}**: ${escapeMarkdown(message).slice(0, 1800)}` });
 }
 
+// An operator can do anything on that server, so this is always the admins' alone
+async function handleOps(interaction) {
+    if (!hasPermission(interaction)) {
+        await interaction.reply({
+            content: 'You do not have permission to use this command.',
+            ephemeral: true
+        });
+        return;
+    }
+
+    await interaction.deferReply();
+
+    const name = interaction.options.getString('world') || MAIN_WORLD;
+    const { message } = await apiClient.ops(
+        name, interaction.options.getString('action'), interaction.options.getString('player') || ''
+    );
+
+    await interaction.editReply({ content: `👑 **${name}**: ${escapeMarkdown(message).slice(0, 1800)}` });
+}
+
 async function handleDashboard(interaction) {
     if (!hasPermission(interaction)) {
         await interaction.reply({
@@ -1290,6 +1363,23 @@ async function handleDashboardControl(interaction) {
             await interaction.deferUpdate();
             const { message } = await apiClient.whitelist(name, key, player);
             await interaction.editReply(await whitelistView(name, message));
+            break;
+        }
+
+        case 'ops':
+            await redraw(() => opsView(name));
+            break;
+        case 'opask':
+            await interaction.showModal(ask(
+                `dash:opdo:${name}:${key}`, key === 'add' ? 'Make an operator' : 'Remove an operator',
+                'Minecraft username', 'Letters, numbers and underscores'
+            ));
+            break;
+        case 'opdo': {
+            const player = interaction.fields.getTextInputValue('value').trim();
+            await interaction.deferUpdate();
+            const { message } = await apiClient.ops(name, key, player);
+            await interaction.editReply(await opsView(name, message));
             break;
         }
 
@@ -1379,6 +1469,28 @@ async function handleDashboardControl(interaction) {
                     row(button('dash:home', '⬅️ Back'))
                 ]
             });
+            break;
+        case 'host':
+            await interaction.update({
+                embeds: [new EmbedBuilder()
+                    .setColor('#0099ff')
+                    .setTitle(`☁️ Host ${name} on AWS`)
+                    .setDescription([
+                        `This adds **${twinName(name)}**, a world on our AWS that runs **${name}**'s world whenever that server is off. Only one of them has the world open at a time, and the server always has priority.`,
+                        '',
+                        `Before it can start, **${name}**'s owner must switch on \`sharing\` in the mod's settings and restart, then stop the server so the world is handed over.`,
+                        '',
+                        'It costs money only while it is on. Choose a size:',
+                        Object.entries(SIZES).map(([size, about]) => `**${size}**: ${about}`).join('\n')
+                    ].join('\n'))],
+                components: [
+                    row(...Object.keys(SIZES).map((size) => button(`dash:hosted:${name}:${size}`, `AWS · ${size}`, ButtonStyle.Primary))),
+                    row(button(`dash:pick:${name}`, `⬅️ Back to ${name}`))
+                ]
+            });
+            break;
+        case 'hosted':
+            await handleAddWorld(interaction, { name: twinName(name), where: 'aws', size: key, shares: name });
             break;
         case 'addask':
             // `name` here is where it runs, and `key` its size
