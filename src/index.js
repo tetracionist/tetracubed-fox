@@ -277,6 +277,21 @@ const commands = [
         ]
     },
     {
+        name: 'ops',
+        description: "Change who is an operator on a server, while it's online",
+        options: [
+            {
+                name: 'action',
+                description: 'What to do',
+                type: 3, // STRING type
+                required: true,
+                choices: ['add', 'remove', 'list'].map((action) => ({ name: action, value: action }))
+            },
+            { name: 'player', description: 'Minecraft username, for add and remove', type: 3, required: false, max_length: 16 },
+            worldOption
+        ]
+    },
+    {
         name: 'dashboard',
         description: 'Manage every world, server and setting from one private menu'
     },
@@ -418,6 +433,9 @@ client.on('interactionCreate', async (interaction) => {
                 break;
             case 'whitelist':
                 await handleWhitelist(interaction);
+                break;
+            case 'ops':
+                await handleOps(interaction);
                 break;
             case 'status':
                 await handleStatus(interaction);
@@ -1126,7 +1144,27 @@ async function whitelistView(name, note) {
                 button(`dash:wldo:${name}:on`, 'Turn on'),
                 button(`dash:wldo:${name}:off`, 'Turn off')
             ),
-            row(button(`dash:wl:${name}`, '🔄 Show the list'), button(`dash:pick:${name}`, `⬅️ Back to ${name}`))
+            row(button(`dash:wl:${name}`, '🔄 Show the list'), button(`dash:ops:${name}`, '👑 Operators'), button(`dash:pick:${name}`, `⬅️ Back to ${name}`))
+        ]
+    };
+}
+
+// Who can run every command on that server. Kept apart from the whitelist, and the
+// server's owner has to allow it separately.
+async function opsView(name, note) {
+    const said = note || (await apiClient.ops(name, 'list')).message;
+    return {
+        embeds: [new EmbedBuilder()
+            .setColor('#0099ff')
+            .setTitle(`👑 Operators · ${name}`)
+            .setDescription(escapeMarkdown(said).slice(0, 4000))
+            .setFooter({ text: 'An operator can run every command on this server' })],
+        components: [
+            row(
+                button(`dash:opask:${name}:add`, '➕ Make an operator', ButtonStyle.Success),
+                button(`dash:opask:${name}:remove`, '➖ Remove an operator', ButtonStyle.Danger)
+            ),
+            row(button(`dash:ops:${name}`, '🔄 Show the list'), button(`dash:wl:${name}`, '👥 Whitelist'), button(`dash:pick:${name}`, `⬅️ Back to ${name}`))
         ]
     };
 }
@@ -1233,6 +1271,26 @@ async function handleWhitelist(interaction) {
     await interaction.editReply({ content: `👥 **${name}**: ${escapeMarkdown(message).slice(0, 1800)}` });
 }
 
+// An operator can do anything on that server, so this is always the admins' alone
+async function handleOps(interaction) {
+    if (!hasPermission(interaction)) {
+        await interaction.reply({
+            content: 'You do not have permission to use this command.',
+            ephemeral: true
+        });
+        return;
+    }
+
+    await interaction.deferReply();
+
+    const name = interaction.options.getString('world') || MAIN_WORLD;
+    const { message } = await apiClient.ops(
+        name, interaction.options.getString('action'), interaction.options.getString('player') || ''
+    );
+
+    await interaction.editReply({ content: `👑 **${name}**: ${escapeMarkdown(message).slice(0, 1800)}` });
+}
+
 async function handleDashboard(interaction) {
     if (!hasPermission(interaction)) {
         await interaction.reply({
@@ -1305,6 +1363,23 @@ async function handleDashboardControl(interaction) {
             await interaction.deferUpdate();
             const { message } = await apiClient.whitelist(name, key, player);
             await interaction.editReply(await whitelistView(name, message));
+            break;
+        }
+
+        case 'ops':
+            await redraw(() => opsView(name));
+            break;
+        case 'opask':
+            await interaction.showModal(ask(
+                `dash:opdo:${name}:${key}`, key === 'add' ? 'Make an operator' : 'Remove an operator',
+                'Minecraft username', 'Letters, numbers and underscores'
+            ));
+            break;
+        case 'opdo': {
+            const player = interaction.fields.getTextInputValue('value').trim();
+            await interaction.deferUpdate();
+            const { message } = await apiClient.ops(name, key, player);
+            await interaction.editReply(await opsView(name, message));
             break;
         }
 

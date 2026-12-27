@@ -223,6 +223,11 @@ export class TetracubedAPIClient {
         return this.request('post', `/worlds/${encodeURIComponent(name)}/whitelist`, { action, player }, 'Failed to reach the whitelist');
     }
 
+    // Make a player an operator, stop them being one, or list them. Done by the mod on the running server
+    async ops(name, action, player = '') {
+        return this.request('post', `/worlds/${encodeURIComponent(name)}/ops`, { action, player }, 'Failed to reach the operators');
+    }
+
     // What mods a server had when it last started, and where each can be downloaded
     async listMods(name) {
         return this.request('get', `/worlds/${encodeURIComponent(name)}/mods`, undefined, 'Failed to list the mods');

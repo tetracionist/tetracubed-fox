@@ -45,6 +45,8 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **`/whitelist`** has the mod on a running server add, remove or list players, or turn the whitelist on or off. The reply is whatever the server said. It only works while that server is online with its mod connected. On a server hosted elsewhere, its owner must also have switched it on in the mod's settings, and the same goes for restoring; the API explains when they haven't.
 
+**`/ops`** makes a player an operator, stops them being one, or lists them, the same way, and from the dashboard's whitelist screen. It's a separate thing for a server's owner to allow (`ops` in the mod's settings). On our AWS worlds a change lasts until the world stops, because their operators are set from ESC at each start.
+
 **Restoring a backup** is asked for from the dashboard. It happens the next time that server starts, because a world can't be swapped while it's open, and the world it replaces is kept beside it.
 
 **Cost.** The API adds up how long each of our worlds has been on this month and estimates the cost (`world.usage`). The dashboard shows it. It's an estimate of the server alone, not storage.
@@ -57,7 +59,7 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **Token caching.** `TetracubedAPIClient` refreshes its OAuth token at 25 minutes (API tokens expire at 30). Every method calls `ensureAuthenticated()` first — don't bypass it.
 
-**Permissions ladder** (`hasPermission` in `index.js`): if `ALLOWED_ROLE_ID` is set, only that role passes; else if `ADMIN_USER_IDS` (comma-separated) is set, only those user IDs pass; else falls back to Discord Administrator permission. Only `/start`, `/pause`, `/stop`, `/backup`, `/backup-every`, `/add-world`, `/server-code`, `/remove-world`, `/whitelist`, `/dashboard`, and `/set-notification-channel` gate on this — `/status`, `/ping-server`, etc. are open.
+**Permissions ladder** (`hasPermission` in `index.js`): if `ALLOWED_ROLE_ID` is set, only that role passes; else if `ADMIN_USER_IDS` (comma-separated) is set, only those user IDs pass; else falls back to Discord Administrator permission. Only `/start`, `/pause`, `/stop`, `/backup`, `/backup-every`, `/add-world`, `/server-code`, `/remove-world`, `/whitelist`, `/ops`, `/dashboard`, and `/set-notification-channel` gate on this — `/status`, `/ping-server`, etc. are open.
 
 **Runtime config persistence.** The channels she posts to (`notificationChannelId`, `logChannelId`) live in `config.json` at the repo root (one level up from `src/`), set from `/dashboard` or `/set-notification-channel`. It's mutable state at runtime, not source: the env vars `NOTIFICATION_CHANNEL_ID` and `LOG_CHANNEL_ID` are only the starting values. The deploy's rsync excludes it, so deploys leave it alone.
 
