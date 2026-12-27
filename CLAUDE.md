@@ -35,7 +35,9 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **`/link-server`** asks the API to add a server hosted elsewhere, and shows the code for its mod. The API does the linking; the bot only relays. The code is that server's secret, so the reply must stay ephemeral and the code must never be logged or posted. **`/server-code`** shows the code for a server that already exists, under the same rules. **`/unlink-server`** removes one and cancels its code. `/backup` and `/backup-every` take an optional `server`.
 
-**The API's log** is copied to `LOG_CHANNEL_ID`, a private channel, every 15 seconds (`copyLogs`), including servers coming online. It holds internal details, so never post it anywhere public.
+**The API's log** is copied to the log channel (`config.logChannelId`), which should be private, every 15 seconds (`copyLogs`), including servers coming online. It holds internal details, so never post it anywhere public.
+
+**`/dashboard`** is a private admin menu: one ephemeral message that redraws itself as its buttons, menus and pop-up forms are used. Each control's `customId` is `dash:<action>:<world>:<setting>`, routed by `handleDashboardControl`. Its actions call the same handlers as the slash commands (which take the world as an optional last argument for this), so keep the two behaving alike. Redraws `deferUpdate()` first, because asking the API can exceed Discord's 3 seconds, but a pop-up form must be the first response, so nothing may be awaited before `showModal`. World settings and their limits come from the API (`world.settings`, `PUT /worlds/<name>/settings`); `SETTINGS` only holds their wording. Gated by `hasPermission`, like every control on it.
 
 **Several worlds.** `/start`, `/pause`, `/stop` and `/status` take an optional `world`, defaulting to `MAIN_WORLD`. Its suggestions come from `worlds`, a copy of `GET /worlds` refreshed every 2 minutes, because Discord allows only 3 seconds to answer a suggestion. `/status` with no world lists them all.
 
@@ -47,7 +49,7 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **Permissions ladder** (`hasPermission` in `index.js`): if `ALLOWED_ROLE_ID` is set, only that role passes; else if `ADMIN_USER_IDS` (comma-separated) is set, only those user IDs pass; else falls back to Discord Administrator permission. Only `/start`, `/pause`, `/stop`, `/backup`, `/backup-every`, `/link-server`, `/server-code`, `/unlink-server`, and `/set-notification-channel` gate on this — `/status`, `/ping-server`, etc. are open.
 
-**Runtime config persistence.** `/set-notification-channel` writes to `config.json` at the repo root (one level up from `src/`). This file is mutable state at runtime, not source — env `NOTIFICATION_CHANNEL_ID` is just the initial default. The deploy `rsync --delete` does not exclude `config.json`, so a `/set-notification-channel` setting will be wiped on the next deploy unless that's addressed.
+**Runtime config persistence.** The channels she posts to (`notificationChannelId`, `logChannelId`) live in `config.json` at the repo root (one level up from `src/`), set from `/dashboard` or `/set-notification-channel`. It's mutable state at runtime, not source: the env vars `NOTIFICATION_CHANNEL_ID` and `LOG_CHANNEL_ID` are only the starting values. The deploy's rsync excludes it, so deploys leave it alone.
 
 **Slash commands are registered globally on every `ready`.** They're defined inline in the `commands` array in `index.js`. Adding a command means: add to the array, add a `case` in the `interactionCreate` switch, write the handler. No separate command-loader machinery.
 
