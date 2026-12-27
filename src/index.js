@@ -595,7 +595,7 @@ function codeEmbed(title, code) {
         .addFields(
             {
                 name: 'What they do',
-                value: '1. Put the [Tetracubed Core mod](https://github.com/tetracionist/tetracubed-core/releases/latest) for their Minecraft version, and Fabric API, in the `mods` folder\n2. Start the server once, then stop it\n3. Paste the code into `config/tetracubed/config.json` as `"code"`\n4. Start the server again'
+                value: '1. Put the [Tetracubed Core mod](https://github.com/tetracionist/tetracubed-core/releases/latest) (0.5.1 or newer) for their Minecraft version, and Fabric API, in the `mods` folder, and start the server\n2. In the server console, type `tetracubed link` then a space and the code. An operator can type `/tetracubed link` and the code in game instead\n3. It replies "Connected to the Tetracubed API". No second restart is needed'
             },
             { name: 'Then', value: 'It appears in `/status` once its mod connects. `/backup-every` sets how often it backs up.' },
             {
