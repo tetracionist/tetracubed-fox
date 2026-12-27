@@ -66,6 +66,52 @@ export class TetracubedAPIClient {
         }
     }
 
+    // Link a server hosted elsewhere. The API creates it and returns the code for its mod.
+    async linkWorld(name) {
+        await this.ensureAuthenticated();
+
+        try {
+            const response = await axios.post(
+                `${this.baseURL}/worlds`,
+                { name },
+                {
+                    headers: {
+                        'Authorization': `Bearer ${this.accessToken}`
+                    },
+                    timeout: 15000
+                }
+            );
+
+            return response.data;
+        } catch (error) {
+            // Never log a successful reply: it holds the code
+            console.error('Linking a server failed:', error.response?.data || error.message);
+            const detail = error.response?.data?.detail;
+            throw new Error((Array.isArray(detail) ? detail[0]?.msg : detail) || 'Failed to link the server');
+        }
+    }
+
+    async unlinkWorld(name) {
+        await this.ensureAuthenticated();
+
+        try {
+            const response = await axios.delete(
+                `${this.baseURL}/worlds/${encodeURIComponent(name)}`,
+                {
+                    headers: {
+                        'Authorization': `Bearer ${this.accessToken}`
+                    },
+                    timeout: 15000
+                }
+            );
+
+            return response.data;
+        } catch (error) {
+            console.error('Unlinking a server failed:', error.response?.data || error.message);
+            throw new Error(error.response?.data?.detail || 'Failed to unlink the server');
+        }
+    }
+
     // Every world, with its state and who's playing
     async listWorlds() {
         await this.ensureAuthenticated();
@@ -94,7 +140,7 @@ export class TetracubedAPIClient {
 
         try {
             const response = await axios.post(
-                `${this.baseURL}/worlds/${name}/backups`,
+                `${this.baseURL}/worlds/${encodeURIComponent(name)}/backups`,
                 {},
                 {
                     headers: {
@@ -117,7 +163,7 @@ export class TetracubedAPIClient {
 
         try {
             const response = await axios.put(
-                `${this.baseURL}/worlds/${name}/backup-hours`,
+                `${this.baseURL}/worlds/${encodeURIComponent(name)}/backup-hours`,
                 { hours },
                 {
                     headers: {

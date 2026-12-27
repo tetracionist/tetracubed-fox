@@ -123,6 +123,15 @@ const worldOption = {
     autocomplete: true
 };
 
+// A server hosted elsewhere, for the commands that only apply to those
+const serverOption = {
+    name: 'server',
+    description: "Which server. Leave empty for our friend's",
+    type: 3, // STRING type
+    required: false,
+    autocomplete: true
+};
+
 const POLL_MS = 15000;
 const BUSY = ['starting', 'pausing', 'stopping'];
 
@@ -165,11 +174,30 @@ const commands = [
     },
     {
         name: 'backup',
-        description: "Back up our friend's world now"
+        description: 'Back up a server hosted elsewhere now',
+        options: [serverOption]
+    },
+    {
+        name: 'link-server',
+        description: 'Link a Minecraft server hosted elsewhere, and get the code for its mod',
+        options: [
+            {
+                name: 'name',
+                description: 'A short name for it: lowercase letters, numbers and dashes',
+                type: 3, // STRING type
+                required: true,
+                max_length: 20
+            }
+        ]
+    },
+    {
+        name: 'unlink-server',
+        description: 'Remove a linked server and cancel its code',
+        options: [{ ...serverOption, description: 'Which server', required: true }]
     },
     {
         name: 'backup-every',
-        description: "Set how often our friend's world backs up",
+        description: 'Set how often a server hosted elsewhere backs up',
         options: [
             {
                 name: 'hours',
@@ -178,7 +206,8 @@ const commands = [
                 required: true,
                 min_value: 1,
                 max_value: 168
-            }
+            },
+            serverOption
         ]
     },
     {
@@ -265,11 +294,17 @@ function hasPermission(interaction) {
 // Handle slash commands
 client.on('interactionCreate', async (interaction) => {
     if (interaction.isAutocomplete()) {
-        // Suggestions for the `world` option. /status can show servers hosted elsewhere too.
-        const typed = interaction.options.getFocused().toLowerCase();
-        const anyWorld = ['status', 'ping-server'].includes(interaction.commandName);
-        const names = anyWorld ? worlds.map((world) => world.name) : ownWorldNames();
-        const matches = names.filter((name) => name.includes(typed)).slice(0, 25);
+        // Suggestions for the `world` and `server` options
+        const focused = interaction.options.getFocused(true);
+        const command = interaction.commandName;
+        let suggested = worlds.filter((world) => !world.external); // what /start, /pause and /stop can act on
+        if (focused.name === 'server') {
+            suggested = worlds.filter((world) => world.external && (world.linked || command !== 'unlink-server'));
+        } else if (['status', 'ping-server'].includes(command)) {
+            suggested = worlds;
+        }
+        const typed = focused.value.toLowerCase();
+        const matches = suggested.map((world) => world.name).filter((name) => name.includes(typed)).slice(0, 25);
         await interaction.respond(matches.map((name) => ({ name, value: name }))).catch(() => {});
         return;
     }
@@ -294,6 +329,12 @@ client.on('interactionCreate', async (interaction) => {
                 break;
             case 'backup-every':
                 await handleBackupEvery(interaction);
+                break;
+            case 'link-server':
+                await handleLinkServer(interaction);
+                break;
+            case 'unlink-server':
+                await handleUnlinkServer(interaction);
                 break;
             case 'status':
                 await handleStatus(interaction);
@@ -404,7 +445,7 @@ async function handleChange(interaction, action) {
     await sendNotification(doneEmbed);
 }
 
-// The friend's world is the only one with backups. Ours is saved to S3 by /pause and /stop.
+// Only servers hosted elsewhere have backups. Ours are saved to S3 by /pause and /stop.
 async function handleBackup(interaction) {
     if (!hasPermission(interaction)) {
         await interaction.reply({
@@ -417,12 +458,13 @@ async function handleBackup(interaction) {
     await interaction.deferReply();
 
     // Fails with the reason if the server is off or isn't connected to the API
-    await apiClient.backUp(FRIEND_WORLD);
+    const server = interaction.options.getString('server') || FRIEND_WORLD;
+    await apiClient.backUp(server);
 
     const embed = new EmbedBuilder()
         .setColor('#0099ff')
         .setTitle('💾 Backup Started')
-        .setDescription("Our friend's server is saving and uploading its world. This can take a while for a big world, and nobody needs to leave.")
+        .setDescription(`**${server}** is saving and uploading what has changed. Nobody needs to leave.`)
         .addFields({ name: '👤 Started By', value: `<@${interaction.user.id}>`, inline: true })
         .setTimestamp();
 
@@ -445,10 +487,62 @@ async function handleBackupEvery(interaction) {
     await interaction.deferReply();
 
     const hours = interaction.options.getInteger('hours');
-    await apiClient.setBackupHours(FRIEND_WORLD, hours);
+    const server = interaction.options.getString('server') || FRIEND_WORLD;
+    await apiClient.setBackupHours(server, hours);
 
     await interaction.editReply({
-        content: `💾 Our friend's world now backs up every ${hours === 1 ? 'hour' : `${hours} hours`}, whenever someone has played since the last one.`
+        content: `💾 **${server}** now backs up every ${hours === 1 ? 'hour' : `${hours} hours`}, whenever someone has played since the last one.`
+    });
+}
+
+// The API creates the server and its code. This only passes the request on and
+// shows the answer, to the person who asked and nobody else: the code is a secret.
+async function handleLinkServer(interaction) {
+    if (!hasPermission(interaction)) {
+        await interaction.reply({
+            content: 'You do not have permission to use this command.',
+            ephemeral: true
+        });
+        return;
+    }
+
+    await interaction.deferReply({ ephemeral: true });
+
+    const { name, code } = await apiClient.linkWorld(interaction.options.getString('name'));
+    refreshWorlds().catch(() => {});
+
+    const embed = new EmbedBuilder()
+        .setColor('#00ff00')
+        .setTitle(`🔗 Linked: ${name}`)
+        .setDescription(`Send this code **privately** to whoever runs that server. Only you can see this message.\n\`\`\`\n${code}\n\`\`\``)
+        .addFields(
+            {
+                name: 'What they do',
+                value: '1. Put the [Tetracubed Core mod](https://github.com/tetracionist/tetracubed-core/releases/latest) for their Minecraft version, and Fabric API, in the `mods` folder\n2. Start the server once, then stop it\n3. Paste the code into `config/tetracubed/config.json` as `"code"`\n4. Start the server again'
+            },
+            { name: 'Then', value: 'It appears in `/status` once its mod connects. `/backup-every` turns on backups for it, and `/unlink-server` cancels the code.' }
+        );
+
+    await interaction.editReply({ embeds: [embed] });
+}
+
+async function handleUnlinkServer(interaction) {
+    if (!hasPermission(interaction)) {
+        await interaction.reply({
+            content: 'You do not have permission to use this command.',
+            ephemeral: true
+        });
+        return;
+    }
+
+    await interaction.deferReply();
+
+    const server = interaction.options.getString('server');
+    await apiClient.unlinkWorld(server);
+    refreshWorlds().catch(() => {});
+
+    await interaction.editReply({
+        content: `🔗 **${server}** is unlinked, and its code no longer works. Any backups it made are kept.`
     });
 }
 
