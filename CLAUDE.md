@@ -31,13 +31,15 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **`/friend-status`** shows a server hosted elsewhere. Its address may be a home IP, so it's set in the API, which never shares it.
 
+**`/backup`** asks the friend's server to back up now. The API replies as soon as it has asked; the result arrives in its log. **`/backup-every`** sets how often it backs up by itself; the API keeps that setting across deploys.
+
 **The API's log** is copied to `LOG_CHANNEL_ID`, a private channel, every 15 seconds (`copyLogs`), including servers coming online. It holds internal details, so never post it anywhere public.
 
 **Start/stop are long.** `apiClient.startServer()` / `stopServer()` set `timeout: 1800000` (30 min — real provisioning runs have exceeded 15 min) because AWS provisioning runs synchronously inside the API call. Discord interactions are `deferReply()`'d for the same reason, but the interaction token itself dies 15 minutes after invocation, so completion/error messages must go through `safeReply()` (editReply with a channel-message fallback), and a timed-out start falls back to `waitForServerUp()` polling. Don't shorten these timeouts or bypass `safeReply` for anything that runs long.
 
 **Token caching.** `TetracubedAPIClient` refreshes its OAuth token at 25 minutes (API tokens expire at 30). Every method calls `ensureAuthenticated()` first — don't bypass it.
 
-**Permissions ladder** (`hasPermission` in `index.js`): if `ALLOWED_ROLE_ID` is set, only that role passes; else if `ADMIN_USER_IDS` (comma-separated) is set, only those user IDs pass; else falls back to Discord Administrator permission. Only `/start`, `/pause`, `/stop`, and `/set-notification-channel` gate on this — `/status`, `/ping-server`, etc. are open.
+**Permissions ladder** (`hasPermission` in `index.js`): if `ALLOWED_ROLE_ID` is set, only that role passes; else if `ADMIN_USER_IDS` (comma-separated) is set, only those user IDs pass; else falls back to Discord Administrator permission. Only `/start`, `/pause`, `/stop`, `/backup`, `/backup-every`, and `/set-notification-channel` gate on this — `/status`, `/ping-server`, etc. are open.
 
 **Runtime config persistence.** `/set-notification-channel` writes to `config.json` at the repo root (one level up from `src/`). This file is mutable state at runtime, not source — env `NOTIFICATION_CHANNEL_ID` is just the initial default. The deploy `rsync --delete` does not exclude `config.json`, so a `/set-notification-channel` setting will be wiped on the next deploy unless that's addressed.
 

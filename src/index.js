@@ -130,6 +130,24 @@ const commands = [
         description: 'Save and switch off the server, ready for a quick start next time'
     },
     {
+        name: 'backup',
+        description: "Back up our friend's world now"
+    },
+    {
+        name: 'backup-every',
+        description: "Set how often our friend's world backs up",
+        options: [
+            {
+                name: 'hours',
+                description: 'Hours between backups, from 1 to 168 (a week)',
+                type: 4, // INTEGER type
+                required: true,
+                min_value: 1,
+                max_value: 168
+            }
+        ]
+    },
+    {
         name: 'stop',
         description: 'Stop the Tetracubed Minecraft server'
     },
@@ -223,6 +241,12 @@ client.on('interactionCreate', async (interaction) => {
                 break;
             case 'stop':
                 await handleStop(interaction);
+                break;
+            case 'backup':
+                await handleBackup(interaction);
+                break;
+            case 'backup-every':
+                await handleBackupEvery(interaction);
                 break;
             case 'status':
                 await handleStatus(interaction);
@@ -365,6 +389,54 @@ async function handlePause(interaction) {
 
     // Send notification to channel
     await sendNotification(pausedEmbed);
+}
+
+// The friend's world is the only one with backups. Ours is saved to S3 by /pause and /stop.
+async function handleBackup(interaction) {
+    if (!hasPermission(interaction)) {
+        await interaction.reply({
+            content: 'You do not have permission to use this command.',
+            ephemeral: true
+        });
+        return;
+    }
+
+    await interaction.deferReply();
+
+    // Fails with the reason if the server is off or isn't connected to the API
+    await apiClient.backUp(FRIEND_WORLD);
+
+    const embed = new EmbedBuilder()
+        .setColor('#0099ff')
+        .setTitle('💾 Backup Started')
+        .setDescription("Our friend's server is saving and uploading its world. This can take a while for a big world, and nobody needs to leave.")
+        .addFields({ name: '👤 Started By', value: `<@${interaction.user.id}>`, inline: true })
+        .setTimestamp();
+
+    if (process.env.LOG_CHANNEL_ID) {
+        embed.setFooter({ text: 'The result will appear in the log channel' });
+    }
+
+    await interaction.editReply({ embeds: [embed] });
+}
+
+async function handleBackupEvery(interaction) {
+    if (!hasPermission(interaction)) {
+        await interaction.reply({
+            content: 'You do not have permission to use this command.',
+            ephemeral: true
+        });
+        return;
+    }
+
+    await interaction.deferReply();
+
+    const hours = interaction.options.getInteger('hours');
+    await apiClient.setBackupHours(FRIEND_WORLD, hours);
+
+    await interaction.editReply({
+        content: `💾 Our friend's world now backs up every ${hours === 1 ? 'hour' : `${hours} hours`}, whenever someone has played since the last one.`
+    });
 }
 
 async function handleStop(interaction) {

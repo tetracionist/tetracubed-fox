@@ -68,6 +68,52 @@ export class TetracubedAPIClient {
         }
     }
 
+    // Ask a world's server to back up now. Returns as soon as it's been asked.
+    async backUp(name) {
+        await this.ensureAuthenticated();
+
+        try {
+            const response = await axios.post(
+                `${this.baseURL}/worlds/${name}/backups`,
+                {},
+                {
+                    headers: {
+                        'Authorization': `Bearer ${this.accessToken}`
+                    },
+                    timeout: 120000 // the first one after a restart waits for Pulumi
+                }
+            );
+
+            return response.data;
+        } catch (error) {
+            console.error('Backup failed:', error.response?.data || error.message);
+            throw new Error(error.response?.data?.detail || 'Failed to start a backup');
+        }
+    }
+
+    // How often a world backs up, in hours
+    async setBackupHours(name, hours) {
+        await this.ensureAuthenticated();
+
+        try {
+            const response = await axios.put(
+                `${this.baseURL}/worlds/${name}/backup-hours`,
+                { hours },
+                {
+                    headers: {
+                        'Authorization': `Bearer ${this.accessToken}`
+                    },
+                    timeout: 15000
+                }
+            );
+
+            return response.data;
+        } catch (error) {
+            console.error('Setting the backup schedule failed:', error.response?.data || error.message);
+            throw new Error(error.response?.data?.detail?.[0]?.msg || error.response?.data?.detail || 'Failed to change the backup schedule');
+        }
+    }
+
     async pauseServer() {
         await this.ensureAuthenticated();
 
