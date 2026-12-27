@@ -657,7 +657,7 @@ const stateIcon = (world) => stateOf(world).title.split(' ')[0];
 function worldSummary(world) {
     let summary = stateOf(world).text;
     if (world.players) summary = `${world.players.online}/${world.players.max} players`;
-    else if (world.external) summary = world.state === 'unknown' ? 'Not set up yet' : 'Not responding';
+    else if (world.external) summary = `Not responding, ${lastConnected(world)}`;
     const lines = [summary];
     const address = addressOf(world);
     if (address && world.players) lines.push(`\`${address}\``);
@@ -882,10 +882,18 @@ const row = (...parts) => new ActionRowBuilder().addComponents(...parts);
 const button = (id, label, style = ButtonStyle.Secondary, disabled = false) =>
     new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style).setDisabled(disabled);
 
-// A few words on what a world is doing, for lists
-function shortState(world) {
+// For a server hosted elsewhere that isn't answering: has its mod ever got through?
+// Discord shows <t:...:R> as "2 hours ago". An older API doesn't say, so neither do we.
+function lastConnected(world) {
+    if (world.connected === undefined) return 'not connected';
+    return world.connected ? `last connected <t:${Math.floor(world.connected.last)}:R>` : 'never connected';
+}
+
+// A few words on what a world is doing, for lists. `plain` is for places Discord
+// doesn't turn <t:...> into a time, such as titles and menus.
+function shortState(world, plain = false) {
     if (world.players) return `${world.players.online}/${world.players.max} playing`;
-    if (world.external) return 'not connected';
+    if (world.external) return plain ? (world.connected === null ? 'never connected' : 'not connected') : lastConnected(world);
     return {
         running: 'starting', starting: 'starting', pausing: 'pausing', stopping: 'stopping',
         paused: 'paused', stopped: 'off', failed: 'last change failed'
@@ -917,7 +925,7 @@ async function homeView(note) {
         .addOptions(found.slice(0, 25).map((world) => ({
             label: world.name,
             value: world.name,
-            description: `${shortState(world)}${world.external ? ', hosted elsewhere' : ''}`,
+            description: `${shortState(world, true)}${world.external ? ', hosted elsewhere' : ''}`,
             emoji: stateIcon(world)
         })));
 
@@ -934,7 +942,13 @@ async function worldView(name, note) {
     const world = await apiClient.getWorld(name);
     const lines = [];
     if (note) lines.push(`**${note}**`, '');
-    lines.push(world.players?.motd || (world.external && !world.players ? "Its mod isn't connected." : stateOf(world).text));
+    let about = world.players?.motd || stateOf(world).text;
+    if (world.external && !world.players) {
+        about = world.connected
+            ? `Its mod isn't connected right now. It ${lastConnected(world)}.`
+            : "Its mod has never connected. Send its owner the code from **Code** below.";
+    }
+    lines.push(about);
 
     const address = addressOf(world);
     if (address && world.players) lines.push(`\`${address}\``);
@@ -943,7 +957,7 @@ async function worldView(name, note) {
 
     const embed = new EmbedBuilder()
         .setColor(stateOf(world).color)
-        .setTitle(`${stateIcon(world)} ${world.name} · ${shortState(world)}`)
+        .setTitle(`${stateIcon(world)} ${world.name} · ${shortState(world, true)}`)
         .setDescription(lines.join('\n'));
 
     const settings = Object.entries(world.settings || {}).filter(([key]) => SETTINGS[key])
