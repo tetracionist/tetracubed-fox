@@ -600,7 +600,7 @@ function codeEmbed(title, code) {
             { name: 'Then', value: 'It appears in `/status` once its mod connects. `/backup-every` sets how often it backs up.' },
             {
                 name: 'Their choice',
-                value: 'Changing their whitelist or restoring a backup from here only works if they add `"commands": true` or `"restore": true` to `modules` in that file.'
+                value: 'Changing their whitelist or restoring a backup from here only works if they add `"commands": true` or `"restore": true` to `modules` in `config/tetracubed/config.json`. The mod keeps itself up to date unless they add `"updates": false` there.'
             }
         );
 }
@@ -949,6 +949,10 @@ async function worldView(name, note) {
             : "Its mod has never connected. Send its owner the code from **Code** below.";
     }
     lines.push(about);
+    if (world.mod) {
+        const [version] = world.mod.version.split('+');
+        lines.push(`Mod ${version}${world.mod.newer ? `. ${world.mod.newer} is out, and takes over at its next restart once it has downloaded` : ''}`);
+    }
 
     const address = addressOf(world);
     if (address && world.players) lines.push(`\`${address}\``);
