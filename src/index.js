@@ -201,6 +201,11 @@ const commands = [
         ]
     },
     {
+        name: 'server-code',
+        description: "Get the code for a server's mod again, such as our friend's",
+        options: [serverOption]
+    },
+    {
         name: 'unlink-server',
         description: 'Remove a linked server and cancel its code',
         options: [{ ...serverOption, description: 'Which server', required: true }]
@@ -345,6 +350,9 @@ client.on('interactionCreate', async (interaction) => {
                 break;
             case 'unlink-server':
                 await handleUnlinkServer(interaction);
+                break;
+            case 'server-code':
+                await handleServerCode(interaction);
                 break;
             case 'status':
                 await handleStatus(interaction);
@@ -521,19 +529,39 @@ async function handleLinkServer(interaction) {
     const { name, code } = await apiClient.linkWorld(interaction.options.getString('name'));
     refreshWorlds().catch(() => {});
 
-    const embed = new EmbedBuilder()
+    await interaction.editReply({ embeds: [codeEmbed(`🔗 Linked: ${name}`, code)] });
+}
+
+// The code for a server the API already knows, such as one from its worlds.json
+async function handleServerCode(interaction) {
+    if (!hasPermission(interaction)) {
+        await interaction.reply({
+            content: 'You do not have permission to use this command.',
+            ephemeral: true
+        });
+        return;
+    }
+
+    await interaction.deferReply({ ephemeral: true });
+
+    const server = interaction.options.getString('server') || FRIEND_WORLD;
+    const code = await apiClient.getServerCode(server);
+
+    await interaction.editReply({ embeds: [codeEmbed(`🔑 Code for ${server}`, code)] });
+}
+
+function codeEmbed(title, code) {
+    return new EmbedBuilder()
         .setColor('#00ff00')
-        .setTitle(`🔗 Linked: ${name}`)
+        .setTitle(title)
         .setDescription(`Send this code **privately** to whoever runs that server. Only you can see this message.\n\`\`\`\n${code}\n\`\`\``)
         .addFields(
             {
                 name: 'What they do',
                 value: '1. Put the [Tetracubed Core mod](https://github.com/tetracionist/tetracubed-core/releases/latest) for their Minecraft version, and Fabric API, in the `mods` folder\n2. Start the server once, then stop it\n3. Paste the code into `config/tetracubed/config.json` as `"code"`\n4. Start the server again'
             },
-            { name: 'Then', value: 'It appears in `/status` once its mod connects. `/backup-every` turns on backups for it, and `/unlink-server` cancels the code.' }
+            { name: 'Then', value: 'It appears in `/status` once its mod connects. `/backup-every` sets how often it backs up.' }
         );
-
-    await interaction.editReply({ embeds: [embed] });
 }
 
 async function handleUnlinkServer(interaction) {

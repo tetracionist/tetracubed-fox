@@ -97,6 +97,29 @@ export class TetracubedAPIClient {
         }
     }
 
+    // The code for a server that already exists, to paste into its mod
+    async getServerCode(name) {
+        await this.ensureAuthenticated();
+
+        try {
+            const response = await axios.get(
+                `${this.baseURL}/worlds/${encodeURIComponent(name)}/mod-code`,
+                {
+                    headers: {
+                        'Authorization': `Bearer ${this.accessToken}`
+                    },
+                    timeout: 15000
+                }
+            );
+
+            return response.data.code;
+        } catch (error) {
+            // Never log a successful reply: it holds the code
+            console.error('Getting a server code failed:', error.response?.data || error.message);
+            throw new Error(error.response?.data?.detail || 'Failed to get the code');
+        }
+    }
+
     async unlinkWorld(name) {
         await this.ensureAuthenticated();
 
