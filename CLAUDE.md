@@ -33,7 +33,7 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **`/backup`** asks the friend's server to back up now. The API replies as soon as it has asked; the result arrives in its log. **`/backup-every`** sets how often it backs up by itself; the API keeps that setting across deploys.
 
-**`/link-server`** asks the API to add a server hosted elsewhere, and shows the code for its mod. The API does the linking; the bot only relays. The code is that server's secret, so the reply must stay ephemeral and the code must never be logged or posted. **`/unlink-server`** removes one and cancels its code. `/backup` and `/backup-every` take an optional `server`.
+**`/link-server`** asks the API to add a server hosted elsewhere, and shows the code for its mod. The API does the linking; the bot only relays. The code is that server's secret, so the reply must stay ephemeral and the code must never be logged or posted. **`/server-code`** shows the code for a server that already exists, under the same rules. **`/unlink-server`** removes one and cancels its code. `/backup` and `/backup-every` take an optional `server`.
 
 **The API's log** is copied to `LOG_CHANNEL_ID`, a private channel, every 15 seconds (`copyLogs`), including servers coming online. It holds internal details, so never post it anywhere public.
 
@@ -45,7 +45,7 @@ A populated `.env` (see `.env.example`) is required — `index.js` exits on star
 
 **Token caching.** `TetracubedAPIClient` refreshes its OAuth token at 25 minutes (API tokens expire at 30). Every method calls `ensureAuthenticated()` first — don't bypass it.
 
-**Permissions ladder** (`hasPermission` in `index.js`): if `ALLOWED_ROLE_ID` is set, only that role passes; else if `ADMIN_USER_IDS` (comma-separated) is set, only those user IDs pass; else falls back to Discord Administrator permission. Only `/start`, `/pause`, `/stop`, `/backup`, `/backup-every`, `/link-server`, `/unlink-server`, and `/set-notification-channel` gate on this — `/status`, `/ping-server`, etc. are open.
+**Permissions ladder** (`hasPermission` in `index.js`): if `ALLOWED_ROLE_ID` is set, only that role passes; else if `ADMIN_USER_IDS` (comma-separated) is set, only those user IDs pass; else falls back to Discord Administrator permission. Only `/start`, `/pause`, `/stop`, `/backup`, `/backup-every`, `/link-server`, `/server-code`, `/unlink-server`, and `/set-notification-channel` gate on this — `/status`, `/ping-server`, etc. are open.
 
 **Runtime config persistence.** `/set-notification-channel` writes to `config.json` at the repo root (one level up from `src/`). This file is mutable state at runtime, not source — env `NOTIFICATION_CHANNEL_ID` is just the initial default. The deploy `rsync --delete` does not exclude `config.json`, so a `/set-notification-channel` setting will be wiped on the next deploy unless that's addressed.
 
