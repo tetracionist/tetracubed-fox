@@ -217,7 +217,8 @@ const commands = [
                 required: true,
                 choices: [
                     { name: 'On our AWS (costs money while it is on)', value: 'aws' },
-                    { name: 'Self-hosted (someone else runs the server)', value: 'self' }
+                    { name: 'Self-hosted (someone else runs the server)', value: 'self' },
+                    { name: 'The hub (a tiny world on AWS with a menu of the others)', value: 'hub' }
                 ]
             },
             {
@@ -623,6 +624,29 @@ async function handleAddWorld(interaction, chosen) {
         return;
     }
 
+    if (where === 'hub') {
+        await interaction.deferReply();
+        const added = await apiClient.addWorld(name, { hub: true });
+        refreshWorlds().catch(() => {});
+        await interaction.editReply({
+            embeds: [new EmbedBuilder()
+                .setColor('#00ff00')
+                .setTitle(`🏠 Added the hub: ${added.name}`)
+                .setDescription([
+                    `Start it with \`/start world:${added.name}\`. Everyone who joins is shown a menu of our worlds, and is sent to the one they choose.`,
+                    '',
+                    "**Who can start a world from it:** the hub's operators, and players on its whitelist, because a start costs money. Add players from this world's Whitelist screen while it's on. Anyone can join a world that's already running.",
+                    '',
+                    `**Its address:** our usual join address now leads to the hub. Other worlds are reached through its menu, and \`/tetracubed hub\` in game comes back.`
+                ].join('\n'))
+                .addFields(
+                    { name: 'Cost', value: `About ${money(added.an_hour)} an hour while it's on`, inline: true },
+                    { name: 'Added By', value: `<@${interaction.user.id}>`, inline: true }
+                )]
+        });
+        return;
+    }
+
     await interaction.deferReply();
     const size = chosen?.size || interaction.options?.getString('size') || 'medium';
     // Optionally a self-hosted server whose world this runs while that server is off
@@ -978,6 +1002,8 @@ const SETTINGS = {
 
 const settingValue = (key, value) => (value ? `${value} ${value === 1 ? SETTINGS[key].unit.slice(0, -1) : SETTINGS[key].unit}` : SETTINGS[key].off);
 
+const HUB_COST = 'About $0.05 an hour while it is on, and it pauses itself when empty';
+
 // What a self-hosted world's twin on our AWS is called. Names are 20 characters at most.
 const twinName = (name) => `${name.slice(0, 16)}-ecs`;
 
@@ -1064,6 +1090,7 @@ async function worldView(name, note) {
     if (world.setup && !world.shares && (world.setup.minecraft_version || world.setup.seed || world.setup.mods)) {
         lines.push(setupLine(world.setup));
     }
+    if (world.hub) lines.push('', '🏠 The hub: players join here and choose a world from its menu. Its whitelist decides who may start one.');
     if (world.shares) lines.push('', `☁️ Runs **${world.shares}**'s world while that server is off. Sharing must be switched on in that server's mod.`);
     if (world.shared_by) lines.push('', `☁️ Can run on our AWS as **${world.shared_by}** while this server is off`);
     if (world.restore) lines.push('', `⏪ Will be restored to \`${world.restore}\` when its server next starts`);
@@ -1488,14 +1515,23 @@ async function handleDashboardControl(interaction) {
                             name: 'On our AWS',
                             value: `We host it, and it costs money while it's on.\n${Object.entries(SIZES).map(([size, about]) => `**${size}**: ${about}`).join('\n')}`
                         },
-                        { name: 'Self-hosted', value: 'Someone else runs the server, and links it with a code you send them. Free for us.' }
+                        { name: 'Self-hosted', value: 'Someone else runs the server, and links it with a code you send them. Free for us.' },
+                        {
+                            name: 'The hub',
+                            value: worlds.some((world) => world.hub)
+                                ? 'There is one already.'
+                                : `A tiny world players join first, with a menu that sends them to the others and starts one if it's off. ${HUB_COST}.`
+                        }
                     )],
                 components: [
                     row(
                         ...Object.keys(SIZES).map((size) => button(`dash:addask:aws:${size}`, `AWS · ${size}`, ButtonStyle.Primary)),
                         button('dash:addask:self', 'Self-hosted', ButtonStyle.Success)
                     ),
-                    row(button('dash:home', '⬅️ Back'))
+                    row(
+                        button('dash:addhub', '🏠 Add the hub', ButtonStyle.Secondary, worlds.some((world) => world.hub)),
+                        button('dash:home', '⬅️ Back')
+                    )
                 ]
             });
             break;
@@ -1520,6 +1556,9 @@ async function handleDashboardControl(interaction) {
             break;
         case 'hosted':
             await handleAddWorld(interaction, { name: twinName(name), where: 'aws', size: key, shares: name });
+            break;
+        case 'addhub':
+            await handleAddWorld(interaction, { name: 'hub', where: 'hub' });
             break;
         case 'addask':
             // `name` here is where it runs, and `key` its size
