@@ -228,7 +228,9 @@ const commands = [
                 choices: Object.entries(SIZES).map(([value, about]) => ({ name: `${value}: ${about}`, value }))
             },
             { name: 'version', description: 'For AWS: Minecraft version, such as 26.2. The usual one if left empty', type: 3, required: false, max_length: 20 },
-            { name: 'runs', description: "For AWS: a self-hosted server whose world this runs while that server is off", type: 3, required: false, max_length: 20 }
+            { name: 'runs', description: "For AWS: a self-hosted server whose world this runs while that server is off", type: 3, required: false, max_length: 20 },
+            { name: 'seed', description: 'For AWS: the seed to generate the new world from', type: 3, required: false, max_length: 64 },
+            { name: 'mods', description: 'For AWS: Modrinth mods, separated by commas, or "none". The main world\'s if left empty', type: 3, required: false, max_length: 1000 }
         ]
     },
     {
@@ -625,7 +627,11 @@ async function handleAddWorld(interaction, chosen) {
     const size = chosen?.size || interaction.options?.getString('size') || 'medium';
     // Optionally a self-hosted server whose world this runs while that server is off
     const shares = chosen?.shares || interaction.options?.getString('runs') || null;
-    const added = await apiClient.addWorld(name, { hosted: true, size, minecraft_version: interaction.options?.getString('version') || null, shares });
+    // Left unsaid, each of these falls back to the usual setting. Mods: a list, or [] for plain Minecraft
+    const version = chosen?.version || interaction.options?.getString('version') || null;
+    const seed = chosen?.seed || interaction.options?.getString('seed') || null;
+    const mods = chosen ? (chosen.mods ?? null) : modList(interaction.options?.getString('mods'));
+    const added = await apiClient.addWorld(name, { hosted: true, size, minecraft_version: version, shares, seed, mods });
     refreshWorlds().catch(() => {});
 
     await interaction.editReply({
@@ -638,9 +644,28 @@ async function handleAddWorld(interaction, chosen) {
             .addFields(
                 { name: 'Size', value: `${size}: ${SIZES[size]}`, inline: true },
                 { name: 'Cost', value: `About ${money(added.an_hour)} an hour while it's on`, inline: true },
-                { name: 'Added By', value: `<@${interaction.user.id}>`, inline: true }
+                { name: 'Added By', value: `<@${interaction.user.id}>`, inline: true },
+                ...(shares ? [] : [{ name: 'Set up with', value: setupLine({ minecraft_version: version, seed, mods }) }])
             )]
     });
+}
+
+// "lithium, sodium" or one per line becomes a list. "none" is plain Minecraft, and nothing at all means the usual mods.
+function modList(typed) {
+    if (!typed?.trim()) return null;
+    if (typed.trim().toLowerCase() === 'none') return [];
+    return typed.split(/[\s,]+/).filter(Boolean);
+}
+
+// What one of our worlds was set up with. Each part is null where it uses the usual setting.
+function setupLine(setup) {
+    const mods = setup.mods === null || setup.mods === undefined ? "the main world's mods"
+        : setup.mods.length ? `mods: ${setup.mods.map((mod) => escapeMarkdown(mod)).join(', ')}` : 'no extra mods';
+    return [
+        `Minecraft ${setup.minecraft_version ? escapeMarkdown(setup.minecraft_version) : '(the usual version)'}`,
+        setup.seed ? `seed \`${setup.seed.replaceAll('`', "'")}\`` : 'a random seed',
+        mods
+    ].join(' · ').slice(0, 1000);
 }
 
 // The code for a server the API already knows, such as one from its worlds.json
@@ -1035,6 +1060,10 @@ async function worldView(name, note) {
     const address = addressOf(world);
     if (address && world.players) lines.push(`\`${address}\``);
     if (world.players?.names.length) lines.push(`Playing: ${world.players.names.map((player) => escapeMarkdown(player)).join(', ')}`.slice(0, 900));
+    // Only when something was chosen for it. A world paired with a server takes its setup from that server.
+    if (world.setup && !world.shares && (world.setup.minecraft_version || world.setup.seed || world.setup.mods)) {
+        lines.push(setupLine(world.setup));
+    }
     if (world.shares) lines.push('', `☁️ Runs **${world.shares}**'s world while that server is off. Sharing must be switched on in that server's mod.`);
     if (world.shared_by) lines.push('', `☁️ Can run on our AWS as **${world.shared_by}** while this server is off`);
     if (world.restore) lines.push('', `⏪ Will be restored to \`${world.restore}\` when its server next starts`);
@@ -1494,14 +1523,67 @@ async function handleDashboardControl(interaction) {
             break;
         case 'addask':
             // `name` here is where it runs, and `key` its size
+            if (name === 'aws') {
+                // One more choice before the form, because a form can't hold buttons
+                await interaction.update({
+                    embeds: [new EmbedBuilder()
+                        .setColor('#0099ff')
+                        .setTitle(`➕ New world on AWS · ${key}`)
+                        .setDescription('Which mods should it have? Every world gets Fabric API and Tetracubed Core as well.')
+                        .addFields(
+                            { name: 'Plain Minecraft', value: 'No other mods. Best for trying out a seed or a version.' },
+                            { name: 'Same as the main world', value: "The main world's mods and starting game rules." },
+                            { name: 'Choose mods', value: 'Type the Modrinth names of the mods you want.' }
+                        )],
+                    components: [
+                        row(
+                            button(`dash:addform:aws:${key}.plain`, 'Plain Minecraft', ButtonStyle.Primary),
+                            button(`dash:addform:aws:${key}.main`, 'Same as the main world'),
+                            button(`dash:addform:aws:${key}.pick`, 'Choose mods')
+                        ),
+                        row(button('dash:add', '⬅️ Back'))
+                    ]
+                });
+                break;
+            }
             await interaction.showModal(ask(
-                `dash:added:${name}:${key || ''}`, name === 'aws' ? `New world on AWS (${key})` : 'Link a self-hosted server',
+                `dash:added:${name}:${key || ''}`, 'Link a self-hosted server',
                 'A short name for it', 'lowercase letters, numbers and dashes'
             ));
             break;
-        case 'added':
-            await handleAddWorld(interaction, { name: interaction.fields.getTextInputValue('value').trim(), where: name, size: key });
+        case 'addform': {
+            // `key` is the size and the choice of mods, such as small.plain
+            const [size, how] = key.split('.');
+            const input = (id, label, placeholder, required, long = false) => row(
+                new TextInputBuilder().setCustomId(id).setLabel(label).setPlaceholder(placeholder).setRequired(required)
+                    .setStyle(long ? TextInputStyle.Paragraph : TextInputStyle.Short).setMaxLength(long ? 1000 : 64)
+            );
+            const form = new ModalBuilder().setCustomId(`dash:added:aws:${key}`).setTitle(`New world on AWS (${size})`).addComponents(
+                input('value', 'A short name for it', 'lowercase letters, numbers and dashes', true),
+                input('version', 'Minecraft version (optional)', 'such as 26.4.1. Empty for the usual one', false),
+                input('seed', 'Seed (optional)', 'Empty for a random world', false)
+            );
+            if (how === 'pick') {
+                form.addComponents(input('mods', 'Mods, by their Modrinth names', 'lithium, sodium, ferrite-core', true, true));
+            }
+            await interaction.showModal(form);
             break;
+        }
+        case 'added': {
+            const typed = (id) => {
+                try {
+                    return interaction.fields.getTextInputValue(id).trim();
+                } catch {
+                    return ''; // that form didn't ask for it
+                }
+            };
+            const [size, how] = (key || '').split('.');
+            await handleAddWorld(interaction, {
+                name: typed('value'), where: name, size, version: typed('version'), seed: typed('seed'),
+                mods: how === 'plain' ? [] : how === 'pick' ? (modList(typed('mods')) || []) : null
+            });
+            break;
+        }
 
         case 'bot':
             await interaction.update(botView());
